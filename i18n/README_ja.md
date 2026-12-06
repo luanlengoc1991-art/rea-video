@@ -9,11 +9,16 @@
 
 ショット単位で「実写か、AI 生成か、コードで作ったか」を見分けて、作り直し方まで出します。
 
-[公式サイト](https://www.reavideo.ai) | [中文](README_zh.md) | [English](../README.md) | [Русский](README_ru.md) | 日本語 | [한국어](README_ko.md) | [Español](README_es.md) | [Português](README_pt.md) | [Français](README_fr.md) | [Deutsch](README_de.md)
+分解結果は **[VIDEO.md](https://videomd.github.io/videomd/)** 形式で出力します。エージェントが階層ごとに読める、動画分解のオープンフォーマットです。
+
+[公式サイト](https://www.reavideo.ai) | [中文](README_zh.md) | [English](../README.md) | [Русский](README_ru.md) | 日本語 | [한국어](README_ko.md) | [Español](README_es.md) | [Português](README_pt.md) | [Français](README_fr.md) | [Deutsch](README_de.md) | [Tiếng Việt](README_vi.md) | [বাংলা](README_bn.md) | [Türkçe](README_tr.md)
+
+**⚠️ Notice: rea-video is an open-source project. I have not launched and will not launch any cryptocurrency token. Any token using this project’s name is not affiliated with me, and I do not endorse it or accept fees from it. Please be cautious of scams.**
 
 [![Stars](https://img.shields.io/github/stars/JuneYaooo/rea-video?style=flat)](https://github.com/JuneYaooo/rea-video/stargazers)
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.10-blue)
 ![Agent](https://img.shields.io/badge/runs%20in-Claude%20Code%20%7C%20Codex-8A2BE2)
+[![Output: VIDEO.md](https://img.shields.io/badge/output-VIDEO.md-3d4fd6)](https://videomd.github.io/videomd/)
 
 <a href="https://trendshift.io/repositories/334878" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/334878/daily" alt="JuneYaooo/rea-video | Trendshift" width="250" height="55"></a>
 
@@ -37,22 +42,10 @@ https://github.com/JuneYaooo/rea-video をインストールして、この動�
 
 CLI のインストールから使い方の把握、実行まで、エージェントが全部やってくれます。必要なのは ffmpeg と Python 3.10 以上です。
 
-<details><summary>手動でインストールする場合</summary>
+分解結果を全面的にアップグレードしました。1 回の分解で 2 つ出力します：
 
-```bash
-brew install ffmpeg            # sudo apt install ffmpeg
-git clone https://github.com/JuneYaooo/rea-video && cd rea-video
-bash scripts/install_skill.sh  # CLI をインストール（pip、ダメなら pipx / ローカル .venv）し、skill をリンク → ~/.claude, ~/.codex, ~/.agents
-rea-video --help
-```
-
-</details>
-
-出てくるもの：
-
-- 1 行のサマリー。例："41% AI video + 59% code UI, 8 s of real screen recording, library music at 122 BPM"
-- 「撮るもの」「生成するもの」「コードで作るもの」に分けたリメイクプラン
-- `report.html`：ショットごとのフレーム、判定の根拠、プロンプト、カメラ・照明のメモ、音声の分析がひととおり入ったレポート
+- **レポート**（`report.html` / PDF）：あなた向け。読みやすさを高め、構成を整理し、動画の作り方と作り直し方を学びやすく、理解しやすくしました。
+- **[VIDEO.md](https://videomd.github.io/videomd/)**：AI 向け。階層ごとに分けてあるので、AI は質問に必要な部分だけを読み、トークンを節約できます。
 
 動画を読めるモデル（Gemini でも Doubao でも OK）を足すなら、エンドポイントとキーをエージェントに渡してください。実写 / AI / 3D の判定が正確になり、全ショット分の逆算プロンプトも書いてくれます。モデルなしでも動きますし、エージェントが画像を見られるなら、判定があやしいショットはエージェントが自分で確認します。
 
@@ -118,12 +111,6 @@ AI キャラの会話 + コードで作った UI + 8 秒の実際の画面録画
 全編実写。スマホを俯瞰スタンドに固定し、ラグ 1 枚・カメラ位置 1 つ、ナレーションなし、環境音 + ライブラリ BGM。プラットフォームの再エンコードのせいでツール単体では 35% を AI と誤判定しましたが、エージェントの目視確認で実写 97% まで戻りました。<br>
 <a href="../docs/cases/videos/unboxing.mp4">動画</a> · <a href="../docs/cases/unboxing/report_ja.md">レポート</a>
 </td>
-<td width="50%" valign="top">
-<a href="../docs/cases.md#7-ai-与真人混合用自己的出镜视频生成带货片"><img src="../docs/cases/ai_daihuo/thumb.jpg"></a><br>
-<b>AI と実写のハイブリッド</b> · 58 秒 · 21 ショット<br>
-実写 75%（トーク + スマホ画面の撮影）、AI 25%。投稿者が自分の出演クリップと商品写真 2 枚を即夢に渡して、「本人が商品を紹介している」AI 映像を作っています。即夢の透かしとギフトボックスの文字化けから AI 部分を特定しました。<br>
-<a href="../docs/cases/videos/ai_daihuo.mp4">動画</a> · <a href="../docs/cases/ai_daihuo/report_ja.md">レポート</a>
-</td>
 </tr>
 </table>
 
@@ -157,6 +144,23 @@ rea-video で分解したあとは、[capsule-cinema](https://github.com/JuneYao
 
 HD 比較動画の音声は元動画のものです。元動画と OiiOii 版は記事から引用しており、比較のためだけに載せています。
 
+[ChatCut](https://chatcut.io/r/github-e4rd) でリメイクすることもできます。モデルを自分で用意する必要はなく、生成したショットはそのままタイムラインに入り、続けて編集できます。<sub>スポンサー</sub>
+
+## スポンサー
+
+rea-video は無料のオープンソースです。スポンサーの支援でメンテナンスを続けています。
+
+<table><tr>
+<td align="center" width="200"><a href="https://chatcut.io/r/github-e4rd"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/brand/chatcut-logo-light.svg">
+  <img src="../docs/brand/chatcut-logo-dark.svg" height="32" alt="ChatCut">
+</picture></a></td>
+<td><b><a href="https://chatcut.io/r/github-e4rd">ChatCut</a></b> は Claude Code と Codex で使える AI 動画編集ツールです。ショットを生成してタイムラインに並べ、完成した動画を書き出します。<br>
+<a href="https://chatcut.io/r/github-e4rd">ChatCut を無料で試す</a></td>
+</tr></table>
+
+<sub>スポンサー · <a href="https://reavideo.ai/en/contact/">スポンサーになる</a></sub>
+
 ## 精度
 
 制作方法の判定精度（ショットの長さで重み付け）：
@@ -175,7 +179,7 @@ HD 比較動画の音声は元動画のものです。元動画と OiiOii 版は
 
 ## 仕組み
 
-![rea-video のパイプライン](../docs/rea-flow_ja.svg)
+![rea-video のパイプライン](../docs/flow/rea-flow_ja.svg)
 
 1. 分割：動画をショットに切り分け、音声を声・音楽・効果音に分けます。
 2. 手がかり集め：フレームを測り（フレーム間隔、センサーノイズ、画面全体が 1 枚の平面としてパンしているか、メタデータの AIGC タグ）、画像を見て（手、文字、物理的なおかしさ）、音を聴きます（BPM、キー、歌か話し声か）。
@@ -210,6 +214,22 @@ rea-video は動画をレンダリングしません。ショットごとに撮�
 <summary>動画まるごと自動でリメイクできる？</summary>
 
 一部はできます。[capsule-cinema](https://github.com/JuneYaooo/capsule-cinema) を入れておけば、AI のショットを生成して元のタイムラインに自動で戻してくれます。実写のショットは撮影プランを見ながら自分で撮り、コードのショットはエージェントが Remotion プロジェクトとして書きます。詳しくは [docs/replicate.md](../docs/replicate.md) を見てください。
+
+</details>
+
+<details>
+<summary>複数話のショートドラマも分解できますか？</summary>
+
+rea-video は 1 本の動画だけを対象にしています。ストーリーが続く複数話のショートドラマは [rea-toon](https://github.com/JuneYaooo/rea-toon) を参考にしてください。
+
+</details>
+
+<details>
+<summary>VIDEO.md とは？なぜ rea-video はこれを書き出すのですか？</summary>
+
+スキルごとに `SKILL.md` があるように、動画ごとに `VIDEO.md` があります。モデルが質問に必要な部分だけを読めるように作った、動画分解のオープンフォーマットです。1 本の完全な分解データは数十万トークンになりますが、VIDEO.md はそれを階層に分けます：数百トークンのカード、概要とマップ、1 ショット 1 行のタイムライン、そして 1 ショット 1 ファイル。各ファイルは自分のサイズを示し、画面で見えることとツールの推定は分けて書かれます。
+
+rea-video は出力フォルダごとに 1 つ書き出し（`out/ref/VIDEO.md`）、エージェントスキルは生データではなくこれを読みます。ほかのエージェントやツールも rea-video を知らずに読めます：`pip install videomd` のあと `videomd check out/ref`。仕様とガイドは [videomd.github.io/videomd](https://videomd.github.io/videomd/) にあります。
 
 </details>
 

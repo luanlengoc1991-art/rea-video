@@ -1,15 +1,19 @@
-"""OpenAI-compatible multimodal client (Gemini via proxy, Doubao, GPT, Qwen-VL...).
+"""Image / video readers: Gemini through its own API (gemini.py), or a multimodal model's OpenAI-compatible endpoint.
 
-Config (first non-empty wins):
-  REA_VLM_BASE_URL / REA_VLM_API_KEY / REA_VLM_MODEL
-  VIDEO_ANALYSIS_BASE_URL / VIDEO_ANALYSIS_API_KEY / VIDEO_ANALYSIS_MODEL_NAME   (capsule-cinema)
-  GEMINI3_BASE_URL / GEMINI3_API_KEY / GEMINI3_MODEL_NAME                        (capsule-cinema)
+Config:
+  GEMINI_API_KEY (or GOOGLE_API_KEY), model REA_GEMINI_MODEL
+  REA_VLM_BASE_URL / REA_VLM_API_KEY / REA_VLM_MODEL   (a model's own endpoint; used when set)
 REA_VLM_MODEL may be a comma-separated fallback list.
 REA_VLM_MEDIA = both | video | frames  (default both: a short clip as data:video/mp4 plus keyframes)
 REA_VLM_VIDEO_PART = image_url | video_url  (how a clip is attached; unset: image_url, switching to video_url by
                      itself when the endpoint refuses the first form, as DashScope does)
 REA_VLM_REASONING_EFFORT = low | medium | high  (passed through when set; thinking models answer these prompts
                      several times faster and cheaper on low)
+REA_VLM_MAX_TOKENS = how far max_tokens may be raised when an answer is cut off (default 16000; Gemini too):
+                     thinking models spend part of the budget reasoning, so a reply can stop mid-JSON; it is asked
+                     again with double the budget, up to this ceiling
+With REA_VLM_MEDIA=frames the whole-video pass sends one frame sheet per shot instead of a clip; with "both" it falls
+back to the sheets when the clip is not read (pipeline.ask_whole).
 """
 from __future__ import annotations
 
@@ -41,36 +45,79 @@ class VLMConfig:
     media: str = "both"
     video_part: str = ""  # "" = find out: image_url first, video_url if that is refused
     reasoning_effort: str = ""
+    max_tokens_ceiling: int = 16000  # REA_VLM_MAX_TOKENS: how far a cut-off answer's budget may be raised
 
     @classmethod
     def from_env(cls) -> "VLMConfig | None":
-        """First complete config wins; later configs on the same endpoint and key add their
-        models as fallbacks (capsule-cinema keeps one model in VIDEO_ANALYSIS_* and a list in GEMINI3_*)."""
-        cfg: VLMConfig | None = None
-        for prefix, mkey in (("REA_VLM", "REA_VLM_MODEL"), ("VIDEO_ANALYSIS", "VIDEO_ANALYSIS_MODEL_NAME"), ("GEMINI3", "GEMINI3_MODEL_NAME")):
-            base, key = os.getenv(f"{prefix}_BASE_URL", "").rstrip("/"), os.getenv(f"{prefix}_API_KEY", "")
-            models = [m.strip() for m in os.getenv(mkey, "").split(",") if m.strip()]
-            if not (base and key and models):
-                continue
-            if cfg is None:
-                cfg = cls(base_url=base, api_key=key, models=models,
-                          timeout=float(os.getenv("REA_VLM_TIMEOUT", os.getenv("VIDEO_ANALYSIS_TIMEOUT_SECONDS", "180"))),
-                          media=os.getenv("REA_VLM_MEDIA", "both"),
-                          video_part=os.getenv("REA_VLM_VIDEO_PART", "").strip().lower(),
-                          reasoning_effort=os.getenv("REA_VLM_REASONING_EFFORT", "").strip().lower())
-            elif prefix != "REA_VLM" and base == cfg.base_url and key == cfg.api_key:
-                cfg.models += [m for m in models if m not in cfg.models]
-        return cfg
+        """The REA_VLM_* endpoint, or None. A malformed value raises ValueError naming the variable: a typo must fail
+        fast here, not silently run the VLM with no media (bad REA_VLM_MEDIA) or crash mid-run (bad timeout)."""
+        base, key = os.getenv("REA_VLM_BASE_URL", "").rstrip("/"), os.getenv("REA_VLM_API_KEY", "")
+        models = [m.strip() for m in os.getenv("REA_VLM_MODEL", "").split(",") if m.strip()]
+        if not (base and key and models):
+            return None
+        return cls(base_url=base, api_key=key, models=models, timeout=_timeout_from_env(), media=_media_from_env(),
+                   video_part=_video_part_from_env(), reasoning_effort=_effort_from_env(),
+                   max_tokens_ceiling=max_tokens_ceiling())
 
     def describe(self) -> str:
         host = re.sub(r"^https?://", "", self.base_url).split("/")[0].rsplit("@", 1)[-1]  # 去掉 user:pass@
         return f"{','.join(self.models)} @ {host}"
 
 
-SETUP_HINT = ("建议配置 VLM（任意 OpenAI 兼容的多模态模型，如 Gemini / GPT-4o / 豆包 / Qwen-VL）："
-              "设置 REA_VLM_BASE_URL、REA_VLM_API_KEY、REA_VLM_MODEL（可写多个模型逗号分隔做备选），再加 --vlm 重跑")
-SETUP_HINT_EN = ("configure a VLM (any OpenAI-compatible multimodal model, e.g. Gemini / GPT-4o / Doubao / Qwen-VL): "
-                 "set REA_VLM_BASE_URL, REA_VLM_API_KEY and REA_VLM_MODEL (several models comma-separated as fallbacks), then rerun with --vlm")
+def _timeout_from_env() -> float:
+    var = "REA_VLM_TIMEOUT"
+    raw = os.getenv(var, "180")
+    try:
+        timeout = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{var} must be seconds (a number), got {raw!r}") from None
+    if not timeout > 0:
+        raise ValueError(f"{var} must be more than 0 seconds, got {raw!r}")
+    return timeout
+
+
+def _media_from_env() -> str:
+    media = os.getenv("REA_VLM_MEDIA", "both")
+    if media not in ("both", "video", "frames"):
+        raise ValueError(f"REA_VLM_MEDIA must be both, video or frames, got {media!r}")
+    return media
+
+
+def _video_part_from_env() -> str:
+    part = os.getenv("REA_VLM_VIDEO_PART", "").strip().lower()
+    if part and part not in ("image_url", "video_url"):
+        raise ValueError(f"REA_VLM_VIDEO_PART must be image_url or video_url, got {part!r}")
+    return part
+
+
+def max_tokens_ceiling() -> int:
+    """REA_VLM_MAX_TOKENS: how far an answer cut off at max_tokens may have its budget raised (both readers)."""
+    var = "REA_VLM_MAX_TOKENS"
+    raw = os.getenv(var, "16000")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{var} must be a whole number of tokens, got {raw!r}") from None
+    if value < 1000:
+        raise ValueError(f"{var} must be at least 1000, got {raw!r}")
+    return value
+
+
+class TruncatedAnswer(ValueError):
+    """The reply stopped at max_tokens (finish_reason "length") before a complete answer."""
+
+
+def _effort_from_env() -> str:
+    effort = os.getenv("REA_VLM_REASONING_EFFORT", "").strip().lower()
+    if effort and effort not in ("low", "medium", "high"):
+        raise ValueError(f"REA_VLM_REASONING_EFFORT must be low, medium or high, got {effort!r}")
+    return effort
+
+
+SETUP_HINT = ("建议配置 VLM：设置 GEMINI_API_KEY 直接用 Gemini；用其他多模态模型（GPT-4o、豆包、Qwen-VL 等）时，"
+              "设置 REA_VLM_BASE_URL、REA_VLM_API_KEY、REA_VLM_MODEL。配好后加 --vlm 重跑")
+SETUP_HINT_EN = ("configure a VLM: set GEMINI_API_KEY to use Gemini directly; for another multimodal model (GPT-4o, Doubao, Qwen-VL...), "
+                 "set REA_VLM_BASE_URL, REA_VLM_API_KEY and REA_VLM_MODEL. Then rerun with --vlm")
 
 
 def vlm_note(info: dict, review: dict | None = None) -> str:
@@ -117,15 +164,24 @@ def _data_uri(path: Path, mime: str) -> str:
 
 
 def parse_json(text: str) -> dict:
-    text = text.strip()
+    """The answer object in a model's reply: the last complete top-level one, after any reasoning or example.
+    A reply cut off inside an object is an error, so the call is retried instead of keeping a fragment of it."""
+    text = re.sub(r"<think>[\s\S]*?</think>", "", text or "", flags=re.I).strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
-    m = re.search(r"\{[\s\S]*\}", text)
-    if not m:
+    dec = json.JSONDecoder()
+    found = None
+    pos = text.find("{")
+    while pos != -1:
+        try:
+            found, end = dec.raw_decode(text, pos)
+            pos = text.find("{", end)
+        except ValueError:
+            if re.match(r"\{\s*\"", text[pos:]):
+                raise ValueError("incomplete JSON object in VLM response") from None
+            pos = text.find("{", pos + 1)  # a stray brace in the prose
+    if found is None:
         raise ValueError("no JSON object in VLM response")
-    out = json.loads(m.group(0))
-    if not isinstance(out, dict):
-        raise ValueError("VLM answer is not a JSON object")
-    return out
+    return found
 
 
 class VLMClient:
@@ -135,8 +191,10 @@ class VLMClient:
 
     def __init__(self, cfg: VLMConfig, cache_dir: Path | None = None):
         self.cfg = cfg
+        self.media = cfg.media
         self.cache_dir = cache_dir
         self.dead_requests = 0
+        self.dead_reason = ""  # what the last of those requests failed with: a skipped call reports it
         self.models = list(cfg.models)  # reordered: the last model that answered goes first
         self.video_part = cfg.video_part if cfg.video_part in ("image_url", "video_url") else "image_url"
         self._part_settled = cfg.video_part in ("image_url", "video_url")  # set by the user, or learned from an answer / a second refusal
@@ -151,7 +209,11 @@ class VLMClient:
     def gave_up(self) -> bool:
         return self.dead_requests >= self.MAX_DEAD_REQUESTS
 
-    def _post(self, model: str, content: list[dict], max_tokens: int) -> str:
+    def describe(self) -> str:
+        return self.cfg.describe()
+
+    def _post(self, model: str, content: list[dict], max_tokens: int) -> tuple[str, str]:
+        """The answer text and its finish_reason ("length" = cut off at max_tokens)."""
         body = json.dumps({"model": model, "messages": [{"role": "user", "content": content}],
                            "max_tokens": max_tokens, "temperature": 0.2,
                            **({"reasoning_effort": self.cfg.reasoning_effort} if self.cfg.reasoning_effort else {})}).encode()
@@ -162,14 +224,41 @@ class VLMClient:
         with urllib.request.urlopen(req, timeout=self.cfg.timeout) as resp:
             data = json.loads(resp.read().decode())
         try:
-            content = data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:  # e.g. "choices": [] after a safety block -> try the next model
             raise ValueError(f"no answer in VLM response: {str(data)[:160]}") from exc
+        finish = str(choice.get("finish_reason") or "") if isinstance(choice, dict) else ""
         if isinstance(content, list):  # some gateways return content parts
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         if not isinstance(content, str) or not content.strip():
-            raise ValueError("empty VLM answer")
-        return content
+            # a thinking model can spend the whole budget reasoning and return no answer at all
+            raise TruncatedAnswer("empty VLM answer (cut off at max_tokens)") if finish == "length" else ValueError("empty VLM answer")
+        return content, finish
+
+    def _answer(self, model: str, content: list[dict], max_tokens: int) -> dict:
+        """Ask and parse. An answer cut off at max_tokens (finish_reason "length") is asked again once with a bigger
+        budget, up to REA_VLM_MAX_TOKENS: thinking models spend part of the budget reasoning, so a call sized for the
+        answer alone can stop mid-JSON. A truncated reply whose JSON still parsed is kept."""
+        budget = max_tokens
+        ceiling = max(max_tokens, self.cfg.max_tokens_ceiling)
+        while True:
+            finish = ""
+            try:
+                text, finish = self._post(model, content, budget)
+                out = parse_json(text)
+            except ValueError as exc:
+                cut = isinstance(exc, TruncatedAnswer) or finish == "length"
+                if not cut:
+                    raise
+                if budget >= ceiling:
+                    raise TruncatedAnswer(f"{exc} (cut off at max_tokens={budget}; raise REA_VLM_MAX_TOKENS)") from None
+                LOG.warning("VLM %s answer cut off at max_tokens=%d; asking again with %d", model, budget, min(ceiling, budget * 2))
+                budget = min(ceiling, budget * 2)
+                continue
+            if finish == "length":
+                LOG.info("VLM %s hit max_tokens=%d but its JSON was complete", model, budget)
+            return out
 
     def ask_json(self, prompt: str, media: list[tuple[Path, str]], max_tokens: int = 4096) -> dict:
         # Use the configured order, not self.models: successful fallbacks reorder
@@ -191,7 +280,8 @@ class VLMClient:
             except (OSError, ValueError):
                 pass  # a half-written file from an interrupted run: ask again
         if self.gave_up:
-            raise RuntimeError("VLM skipped: service failed on every model for earlier requests")
+            # the reason goes first: callers keep the head of the message, and "skipped" alone hides a bad key or a 500
+            raise RuntimeError(f"{self.dead_reason} (VLM skipped: earlier requests failed on every model)")
         has_video = any(mime.startswith("video/") for _, mime in media)
         part = self.video_part
         swapped = False
@@ -204,12 +294,13 @@ class VLMClient:
         content = build(part)
         last: Exception | None = None
         refused = False
-        for model in list(self.models):
+        with self._lock:
+            models_snapshot = list(self.models)
+        for model in models_snapshot:
             for attempt in range(2):
                 try:
                     t = time.time()
-                    text = self._post(model, content, max_tokens)
-                    out = parse_json(text)
+                    out = self._answer(model, content, max_tokens)
                     out["_model"] = model
                     out["_seconds"] = round(time.time() - t, 1)
                     if cached:
@@ -257,9 +348,12 @@ class VLMClient:
                 except (OSError, http.client.HTTPException, ValueError, KeyError) as exc:
                     last = exc
                     LOG.warning("VLM %s attempt %d failed: %s", model, attempt + 1, str(exc)[:200])
+                    if isinstance(exc, TruncatedAnswer):
+                        break  # already asked again up to the ceiling: the same call would be cut off again
                     time.sleep(1.5)
         if not refused and not isinstance(last, (ValueError, KeyError)):  # transport/server errors, not a bad answer
             with self._lock:
+                self.dead_reason = str(last)
                 self.dead_requests += 1
         raise RuntimeError(f"all VLM models failed: {last}")
 
@@ -296,6 +390,8 @@ AI 仿定格风格（材质在帧间漂移）与真正的定格动画（同一�
 实拍（或定格）画面如果被 AI 二次加工过，在 ai_edits 里逐个列出：换脸、对口型/改台词、整段风格化重绘、AI 换装、抠像换背景/绿幕、
 加删换物体、美颜瘦脸。依据要写看得到的破绽（脸部边缘、嘴型和下巴不跟、头发与背景交界、光线不一致）。没有就写 []。
 
+<<PERFORMANCE>>
+
 确定性分析给出的参考信号（可能有误，以画面为准）：
 {hints}
 
@@ -307,27 +403,34 @@ AI 仿定格风格（材质在帧间漂移）与真正的定格动画（同一�
   "generator_guess": "可能的生成模型或工具（如 Seedance/Kling/Veo/Hailuo/Blender/Remotion/剪映 模板），无法判断写 unknown",
   "description": "镜头内容：主体、动作、场景、景别、运镜、光线；代码渲染画面写清图形元素是什么（粒子/渐变/图表/卡片/文字/矢量图形）、拼成什么形状、颜色、怎么动（进场方式、流向、变形、镜头推/环绕）、文字和数字组件在哪",
   "shot_size": "特写|近景|中景|全景|远景",
-  "camera_move": "固定|推|拉|摇|移|跟|环绕|手持",
-  "style": "画风/质感关键词",
+  "camera_move": "固定|推|拉|摇|移|跟|环绕|手持（参考 hints 里的实测 camera_traj 与 net_zoom_pct；camera_traj 只是线索：人物前后移动、手持晃动和漏检的切镜都会让它误报，和画面对不上时以画面为准）",
+  "style": "四维画风与质感关键词：①渲染介质（严格区分：无描边 3D CG 光追硬表面/次表面渲染、真机实拍光学、2.5D 厚涂插画、2D 线稿平涂，严禁把无描边 3D CG 泛化写成二次元插画）②材质微观肌理（如皮肤毛孔、织物经纬、拉丝/磨损金属、水体植被颗粒）③光影反差（如高反差暗调逆光、柔光漫射、硬朗轮廓光）④镜头光学特征（如前景失焦遮挡、大光圈散景光斑 Bokeh、高光辉光溢出 Bloom）",
   "overlay_text": ["后期叠加在画面上的文字（字幕/标题），不含场景里的实物文字"],
   "aspects": <<SHOT_ASPECTS>>,
   "material_origin": "real|ai_generated|rendered|mixed（画面主要来自真实素材 / AI 生成 / 制作方渲染 / 混合）",
   "embedded_assets": [{{"kind": "real_footage|photo|screenshot|screen_recording|product_photo|logo|ai_image", "description": "是什么、在画面哪里", "is_real_material": true}}],
   "ai_edits": [{{"kind": "face_swap|lip_sync|restyle|outfit_swap|bg_replace|object_edit|beautify", "evidence": "看到的破绽"}}],
+  "performance": {{"who": "", "emotion": "", "intensity": "low|mid|high", "face": "", "body": "", "arc": [], "voice": "", "key": false, "move": "", "movers": 0, "full_body": null, "backdrop": "", "en": ""}},
   "replication": {{
-    "image_prompt": "复刻首帧的中文图像提示词（主体、构图、光线、风格，具体可执行）",
-    "video_prompt": "复刻该镜头的中文视频提示词：写清动作过程和结束状态、运镜；只写想要的内容，不写否定句",
-    "video_prompt_en": "same video prompt in English"
+    "image_prompt": "复刻首帧的中文图像提示词：写清景别、机位俯仰、主体在画面中的位置与朝向，以及四维质感（渲染介质、材质微观肌理、光影反差、前景虚化/散景 Bokeh/辉光 Bloom；无描边 3D CG 须写明无黑色描边线稿），具体可执行；有人物时写首帧自然神态",
+    "video_prompt": "复刻该镜头的中文视频提示词：参考实测运动信号（camera_traj 与 motion_regime；camera_traj 只是线索：人物前后移动、手持晃动和漏检的切镜都会让它误报，和画面对不上时以画面为准）写清动作过程、环境次级物理动态、结束状态与运镜方向幅度；当 motion_regime=anchored_pose 时说明主体核心姿态与朝向保持锚定，动态主要来自运镜视差及风吹发丝衣摆/水流/光影粒子/微表情，足量写出这些次级动态但严禁脑补未发生的转身、迈步或抬手等大幅肢体动作；当 motion_regime=articulated_action 时按起止帧真实变化写清肢体动作轨迹与落幅；面部表情写克制可见肌肉变化，只写正向内容，不写否定句",
+    "video_prompt_en": "same video prompt in English (use measured camera_traj and motion_regime as hints, the frames win when they disagree; preserve full secondary physics and 3D parallax without inventing unmeasured limb/torso actions)",
+    "motion_prompt": "图生视频（首帧/首尾帧模式）的纯动态提示词：只写主体接下来的真实运动变化、环境物理动态（风动/流体/粒子/光影变化）、结束状态和运镜方向幅度，不重复描述首帧图里已有的静态外貌、服饰和布景",
+    "motion_prompt_en": "same motion-only prompt in English (verified action progression, secondary physics, end state and camera trajectory only, without repeating static look/scene)"
   }}
 }}"""
 
 
 # appended to SHOT_PROMPT when one clip covers several jump-cut pieces of the same take
+# which clip the shot pass gets: with its sound when someone speaks in it, so the delivery is heard, not read off lips
+SOUND_NOTE = "\n这段片段带原声：performance.voice 按听到的写（语气、语速、音量、停顿、句尾上扬还是下沉），不要只看口型猜。\n"
+SILENT_NOTE = "\n这一段没检测到人声，片段不带声音：performance.voice 留空。\n"
+
 TAKE_NOTE = """
 这段片子是同一机位、同一条素材剪成的 {n} 段（跳剪），后面几段从片段开头后 {cuts} 秒开始。
 制作方式、拍法和素材（label_probs、aspects、embedded_assets 等）对整段给一次即可；
 另外加一个 segments 数组，按顺序给每一段的内容，共 {n} 项：
-"segments": [{{"description": "这一段的主体、动作和结束状态", "replication": {{"video_prompt": "复刻这一段的中文视频提示词", "video_prompt_en": "same in English"}}}}]
+"segments": [{{"description": "这一段的主体、动作和结束状态", "replication": {{"video_prompt": "复刻这一段的中文视频提示词", "video_prompt_en": "same in English", "motion_prompt": "首帧模式纯动态中文提示词", "motion_prompt_en": "motion-only in English"}}}}]
 """
 
 
@@ -366,9 +469,11 @@ WHOLE_PROMPT = """你是短视频拆解专家。完整观看并**仔细收听**�
   "summary": "一句话概括",
   "format": "口播|剧情|商品展示|知识讲解|MV|混剪|影视解说|其他",
   "hook": "开头 3 秒如何抓人",
+  "highlights": ["这条视频能火 / 能卖货的关键做法，2–4 条，每条写手法 + 在哪一秒 + 为什么有效，不写空话"],
   "segments": [{{"start": 0.0, "end": 3.0, "role": "<<NARRATIVE_ENUM>>", "beat": "这一段在讲什么（一句话，换个题材也能照着写的那种）", "copy": "这一段的旁白/字幕文案", "audio": "人声/音乐/音效"}}],
   "narration": {{"type": "tts|human|none|mixed", "voice": "性别/年龄感/音色", "style": "语速、情绪、口癖", "language": "zh|en|...",
-                 "lines": [{{"start": 0.0, "end": 2.0, "speaker": "角色编号或 旁白", "text": "台词/旁白原文"}}]}},
+                 "lines": [{{"start": 0.0, "end": 2.0, "speaker": "角色编号或 旁白", "text": "台词/旁白原文",
+                            "delivery": "这句的语气、语速、音量、停顿（压低声音 / 带笑 / 急促 / 叹气）；和上一句一样就留空"}}]}},
   "music": {{"present": true, "segments": [{{"start": 0.0, "end": 10.0}}], "style": "风格", "genre": "流派", "mood": "情绪",
             "instruments": ["主要乐器"], "bpm_estimate": 0, "has_vocals": false,
             "source_guess": "ai_generated|stock_library|popular_song|original|unknown", "song_guess": "若是知名歌曲写歌名，否则空",
@@ -401,13 +506,27 @@ from .narrative import ROLE_GUIDE as _ROLE_GUIDE, ROLES as _ROLES  # noqa: E402
 
 WHOLE_PROMPT = WHOLE_PROMPT.replace("<<NARRATIVE_ROLES>>", _ROLE_GUIDE).replace("<<NARRATIVE_ENUM>>", "|".join(_ROLES))
 
-SHOT_PROMPT = SHOT_PROMPT.replace("<<SHOT_ASPECTS>>", _aspect_block(video=False))
+from .performance import GUIDE as _PERF_GUIDE  # noqa: E402
+
+SHOT_PROMPT = SHOT_PROMPT.replace("<<SHOT_ASPECTS>>", _aspect_block(video=False)).replace("<<PERFORMANCE>>", _PERF_GUIDE.replace("{", "{{").replace("}", "}}"))
 WHOLE_PROMPT = WHOLE_PROMPT.replace("<<VIDEO_ASPECTS>>", _aspect_block(video=True))
+
+# An image-only reader (REA_VLM_MEDIA=frames, or "both" after the clip failed) gets one frame sheet per shot in the
+# whole-video pass, evenly sampled above this many, and is told so: sent a clip, it refuses it or answers "no video".
+WHOLE_MAX_SHEETS = 24
+WHOLE_FRAMES_NOTE = ("\n\n这次没有附视频和音频：附上的是按时间顺序排列的镜头拼图（共 {n} 张，整片 {total} 个镜头），{list}。"
+                     "请据此拆解画面、文案和结构；没听到声音，narration、music、sfx、ambience、mix 不用填（声音由本地音频分析给出），"
+                     "segments 里的 audio 也留空。")
+# Fields of the whole-video answer that only a model that heard the soundtrack can fill. An answer from frame sheets
+# drops them, so a guess from the pictures does not override the measured audio (audio.py, sound_source.py).
+WHOLE_SOUND_KEYS = ("narration", "music", "sfx", "ambience", "mix")
 
 
 def shot_hints(features: dict, facts: dict, det_top: str, det_prob: float) -> str:
-    keys = ["noise_sigma", "temporal_noise", "flat_ratio", "palette95", "dup_ratio", "camera", "kenburns_score", "local_motion_ratio"]
-    parts = [f"{k}={features.get(k):.3g}" if isinstance(features.get(k), float) else f"{k}={features.get(k)}" for k in keys]
+    keys = ["noise_sigma", "temporal_noise", "flat_ratio", "palette95", "dup_ratio", "camera", "camera_traj",
+            "net_zoom_pct", "parallax_score", "kenburns_score", "local_motion_ratio", "pose_change", "motion_regime"]
+    parts = [f"{k}={features.get(k):.3g}" if isinstance(features.get(k), float) else f"{k}={features.get(k)}"
+             for k in keys if features.get(k) is not None or k in ("noise_sigma", "camera", "dup_ratio")]
     parts.append(f"temporal_family={facts.get('temporal_family')}, pulldown={facts.get('pulldown')}, graphic_score={facts.get('graphic_score')}, fine_dark={facts.get('fine_dark')}, vector_fill={facts.get('vector_fill')}")
     parts.append(f"确定性初判={det_top} ({det_prob:.0%})")
     return "; ".join(parts)
@@ -468,6 +587,9 @@ def normalize_whole(raw) -> dict | None:
     for k in ("summary", "format", "hook", "ambience", "mix", "style", "overall_production"):
         if k in w and w[k] is not None and not isinstance(w[k], str):
             w[k] = str(w[k])
+    if "highlights" in w:
+        h = w["highlights"] if isinstance(w["highlights"], list) else [w["highlights"]]
+        w["highlights"] = [str(x) for x in h if isinstance(x, (str, int, float)) and str(x).strip()][:5]
     if "warnings" in w and not isinstance(w["warnings"], list):
         w["warnings"] = [str(w["warnings"])] if w["warnings"] else []
     return w
@@ -502,6 +624,10 @@ def normalize_shot_result(raw: dict) -> dict:
     for k in ("aspects", "replication"):
         if k in raw and not isinstance(raw[k], dict):
             del raw[k]
+    if "performance" in raw:
+        from .performance import clean as _perf
+
+        raw["performance"] = _perf(raw["performance"])
     if "replication" in raw:
         raw["replication"] = {k: v if isinstance(v, str) else _text(v) for k, v in raw["replication"].items()}
     return raw
@@ -529,3 +655,13 @@ def prompt_lang_note() -> str:
         return ("\n\nWrite every free-text value (evidence, description, style, summary, copy, prompts, aspects answers) in English. "
                 "Keep enum values exactly as listed. `image_prompt` and `video_prompt` in English; `video_prompt_en` may repeat it.")
     return ""
+
+
+def make_client(cache_dir: Path | None = None):
+    """The configured image / video reader: the REA_VLM_* endpoint when set, else Gemini's own API, else None."""
+    from . import gemini
+
+    cfg = VLMConfig.from_env()
+    if cfg is not None:
+        return VLMClient(cfg, cache_dir)
+    return gemini.GeminiClient() if gemini.configured() else None

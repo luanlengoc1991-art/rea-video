@@ -45,6 +45,7 @@ segmentation:
   defaults:
     generation_unit_s: {min: 4, max: 15}
     multishot_hardcut_s: {prefer: 8, max: 10}   # S06：单个生成单元内连续硬切的时长
+    motion_segment_s: {prefer: 10, max: 15, min: 3}   # 动作驱动视频每段的长度：在停顿处切，短段手脚更稳
     same_scene_distance: 0.5                    # 相邻镜头首尾帧颜色分布距离（Bhattacharyya）低于它算同一场景
   rules:
     - id: S01-merge-multishot
@@ -87,24 +88,25 @@ rules:
     layer: base
     when: [talking_head_frontal]
     route: [audio.voice_clone, avatar.audio_driven]
-    prefer: [minimax-speech-2.8, omnihuman-2.0, kling-avatar-v2, ltx-2.3-lipsync]
+    prefer: [minimax-speech-2.8, omnihuman-2.0, kling-avatar-v2, heygen-avatar-v, ltx-2.3-lipsync]
     alternatives: 短镜头可改用音画同出模型加声音参考（R16）
     verify: [lip_sync, identity_consistency, speech_wer]
 
   - id: R04-precise-motion
     layer: base
     when: [precise_motion]
-    route: [motion.transfer, video.reference_video, video.edit_v2v]
-    prefer: [kling-motion-control, wan-2.2-animate, seedance-2.5, kling-o3, runway-gen-4.5]
+    route: [motion.transfer, video.reference_video, analyze.depth_video, analyze.pose_track, video.control_video, analyze.body_mocap, render.3d_scene]
+    prefer: [kling-motion-control, seedance-2.5, wan-2.2-animate, wan-animate-2, video-depth-anything, dwpose, wan-vace, rokoko-vision, blender]
     verify: [motion_trajectory_error, identity_consistency, beat_alignment]
-    why: 动作的时间行为无法用文字和静帧描述
-    guard: 参考视频先当证据；只有当时间行为本身就是看点时，才把片段作为模型输入。驱动视频必须有权使用
+    why: 动作的时间行为无法用文字和静帧描述；首尾帧只锁两端，中间的编舞全靠模型猜
+    alternatives: 原片人物的外观或体型被带出来时，改用深度视频（换人换景、保留运镜）或骨骼视频（目标体型差很多）当驱动；要改机位或反复用这套动作时，单目动捕转白模，在 Blender 里重设机位渲染，再用白模参考生成
+    guard: 驱动视频先擦掉字幕、贴纸（会被当成画面的一部分学进去），按停顿切成短段（手脚和转身在短段里更稳）；用别人的舞蹈视频驱动要注意肖像权与版权
 
   - id: R05-garment
     layer: base
     when: [garment_change]
     route: [image.tryon, video.i2v_first_frame, motion.transfer]
-    prefer: [fashn-v1.6, kling-kolors-tryon, seedance-2.5, kling-3.0, kling-motion-control]
+    prefer: [fashn-tryon-max, kling-virtual-tryon-3, fashn-v1.6, seedance-2.5, kling-3.0, kling-motion-control]
     verify: [identity_consistency, perceptual_similarity]
     why: 先出试穿图并确认，再动起来，比直接让视频模型换装稳定
 
@@ -112,7 +114,7 @@ rules:
     layer: base
     when: [physical_text_zh]
     route: [image.text_render, video.i2v_first_frame]
-    prefer: [gpt-image-2.5, qwen-image-3.0-pro, seedream-5.0, seedance-2.5, kling-3.0]
+    prefer: [gpt-image-2.5, gpt-image-2.6, qwen-image-3.0-pro, seedream-5.5, seedream-5.0, seedance-2.5, kling-3.0]
     verify: [text_render_accuracy, ocr_text_match]
     guard: 文字需要长时间清晰稳定、或镜头运动大时，改走 R01 代码叠加（运动中视频模型会扭曲文字）
 
@@ -120,7 +122,7 @@ rules:
     layer: base
     when: [product_hero]
     route: [image.edit_multi_ref, video.i2v_first_frame, video.i2v_first_last]
-    prefer: [gpt-image-2.5, nano-banana-2.1, seedream-5.0, seedance-2.5, kling-3.0, veo-3.1]
+    prefer: [gpt-image-2.5, gpt-image-2.6, nano-banana-2.1, seedream-5.5, seedream-5.0, seedance-2.5, kling-3.0, veo-3.1]
     verify: [identity_consistency, perceptual_similarity]
     why: 先用商品图合成首帧并确认，锁定外观后再生成运动
 
@@ -165,7 +167,7 @@ rules:
     layer: base
     when: [redub_only]
     route: [lipsync.redub]
-    prefer: [sync-3]
+    prefer: [sync-3, sync-react-1]
     verify: [lip_sync, speech_wer]
 
   - id: R14-ambient-broll
@@ -257,7 +259,7 @@ audio_rules:
   - id: A05-lip-mismatch
     when: 生成画面的口型和新音频不同步
     route: [lipsync.redub]
-    prefer: [sync-3]
+    prefer: [sync-3, sync-react-1]
     verify: [lip_sync]
 
 # ---------------------------------------------------------------- 后期
@@ -287,6 +289,7 @@ confirm_gates:
   G4: 超分成片与 scorecard
 
 # ---------------------------------------------------------------- 提示词纪律
+# 通用规则；各模型的具体写法在 prompting.yaml，两边不一致时以那边为准
 prompting_rules:
   - 只写想要的内容；不写否定句（写 "no phone" 反而会画出手机）
   - 写清"动作过程 + 结束状态"

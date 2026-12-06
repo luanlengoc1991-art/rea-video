@@ -167,23 +167,66 @@ def packaging_check(truth_path: str | Path, pack: dict, sfx: list[dict] | None =
     return out
 
 
-def boundary_f1(pred: list[float], gt: list[float], tol: float = 0.1, ignore: list[float] | None = None) -> dict:
+def boundary_f1(pred: list[float], gt: list[float], tol: float = 0.1, ignore: list[float] | None = None,
+                spans: list[tuple[float, float] | None] | None = None) -> dict:
     """Cut precision / recall. `ignore`: boundaries the labeller could not decide; a predicted cut there is
-    neither right nor wrong."""
+    neither right nor wrong. `spans`: for each predicted boundary, the (start, end) of its transition when it is
+    more than a cut; a labelled cut anywhere inside that transition is the same boundary (a labeller marks one
+    frame of a half-second wipe, the detector another)."""
     used = set()
     tp = fp = 0
-    for p in pred:
-        near = [i for i, g in enumerate(gt) if i not in used and abs(p - g) <= tol]
+    for k, p in enumerate(pred):
+        a, z = (spans[k] if spans and spans[k] else (p, p))
+        a, z = min(a, p) - tol, max(z, p) + tol
+        near = [i for i, g in enumerate(gt) if i not in used and a <= g <= z]
         hit = min(near, key=lambda i: abs(p - gt[i])) if near else None  # the closest true cut, not the first in range
         if hit is not None:
             used.add(hit)
             tp += 1
-        elif not any(abs(p - u) <= tol for u in ignore or []):
+        elif not any(a <= u <= z for u in ignore or []):
             fp += 1
     prec = tp / (tp + fp) if tp + fp else 1.0
     rec = tp / len(gt) if gt else 1.0
     f1 = 2 * prec * rec / (prec + rec) if prec + rec else 0.0
     return {"precision": round(prec, 3), "recall": round(rec, 3), "f1": round(f1, 3), "tp": tp, "fp": fp, "fn": len(gt) - tp}
+
+
+def sudden_recall(truth: list[dict], found: list[dict], tol: float = 0.12) -> dict:
+    """Local changes without a cut: a labelled one is found when a candidate is close in time and inside its box."""
+    def hit(g: dict, f: dict) -> bool:
+        x, y = (f["box"][0] + f["box"][2]) / 2, (f["box"][1] + f["box"][3]) / 2
+        return abs(f["t"] - g["t"]) <= tol and g["box"][0] <= x <= g["box"][2] and g["box"][1] <= y <= g["box"][3]
+    return {"truth": len(truth), "found": sum(any(hit(g, f) for f in found) for g in truth), "candidates": len(found)}
+
+
+def resolution_bucket(src: dict) -> str:
+    """Short side of the picture as shown, rounded to the usual tiers."""
+    w, h = src.get("width") or 0, src.get("height") or 0
+    side = min(w, h) if w and h else (w or h)
+    if not side:
+        return "unknown"
+    return "<=480p" if side <= 540 else "720p" if side <= 800 else "1080p" if side <= 1200 else ">1080p"
+
+
+def _slice_table(slices: dict) -> dict:
+    """{bucket: {seconds, accuracy, errors: {"gt->pred": seconds}}}, buckets with most footage first."""
+    out = {}
+    for k, v in sorted(slices.items(), key=lambda kv: -kv[1]["tot"]):
+        errs = {e: round(t, 1) for e, t in sorted(v["errors"].items(), key=lambda kv: -kv[1]) if t >= 0.05}
+        out[k] = {"seconds": round(v["tot"], 1), "accuracy": round(v["ok"] / v["tot"], 3) if v["tot"] else None,
+                  "shots": v["shots"], "wrong_shots": v["wrong"], **({"errors": errs} if errs else {})}
+    return out
+
+
+def _add_slice(slices: dict, key: str, dur: float, hit: bool, gt: str, pred: str) -> None:
+    v = slices.setdefault(key, {"tot": 0.0, "ok": 0.0, "shots": 0, "wrong": 0, "errors": {}})
+    v["tot"] += dur
+    v["shots"] += 1
+    if hit:
+        v["ok"] += dur
+    else:
+        v["wrong"] += 1
+        v["errors"][f"{gt}->{pred}"] = v["errors"].get(f"{gt}->{pred}", 0.0) + dur
 
 
 def evaluate(labels_path: Path, out: Path, use_vlm: bool = False, ocr: bool = True, reuse: bool = True, only: set[str] | None = None,
@@ -195,6 +238,8 @@ def evaluate(labels_path: Path, out: Path, use_vlm: bool = False, ocr: bool = Tr
     audio_hits: dict[str, list[bool]] = {}
     aspect_hits: dict[str, list[bool]] = {}
     missing: list[str] = []
+    by_res: dict = {}
+    by_cam: dict = {}
     for entry in spec["videos"]:
         path = _expand(entry["path"])
         if not Path(path).is_file():  # the listed location is gone: a copy kept under eval/media/<id>.<ext> stands in
@@ -268,7 +313,11 @@ def evaluate(labels_path: Path, out: Path, use_vlm: bool = False, ocr: bool = Tr
             v_ok += s["duration"] if hit else 0.0
             primary = sorted(acc)[0] if len(acc) > 1 else next(iter(acc))
             confusion[primary if not hit else pred][pred] += s["duration"]
-            shots.append({"shot": s["index"], "t": [s["start"], s["end"]], "pred": pred, "conf": s["base"]["confidence"],
+            # where the misjudgements sit: by picture size and by camera move
+            res, cam = resolution_bucket(b["source"]), (s.get("features") or {}).get("camera", "unknown")
+            _add_slice(by_res, res, s["duration"], hit, primary, pred)
+            _add_slice(by_cam, cam, s["duration"], hit, primary, pred)
+            shots.append({"shot": s["index"], "t": [s["start"], s["end"]], "pred": pred, "conf": s["base"]["confidence"], "camera": cam,
                           "gt": sorted(acc), "ok": hit})
             gt_real = real_at(entry, mid)
             if gt_real is not None:
@@ -276,7 +325,7 @@ def evaluate(labels_path: Path, out: Path, use_vlm: bool = False, ocr: bool = Tr
                 m_tot += s["duration"]
                 m_ok += s["duration"] if pred_real == gt_real else 0.0
                 shots[-1]["real"] = {"gt": gt_real, "pred": pred_real}
-        row = {"id": entry["id"], "accuracy": round(v_ok / v_tot, 3) if v_tot else None, "seconds": round(v_tot, 2),
+        row = {"id": entry["id"], "resolution": resolution_bucket(b["source"]), "accuracy": round(v_ok / v_tot, 3) if v_tot else None, "seconds": round(v_tot, 2),
                "verdict": b["summary"]["verdict"], "shots": shots}
         if m_tot:
             row["real_material_accuracy"] = round(m_ok / m_tot, 3)
@@ -297,7 +346,11 @@ def evaluate(labels_path: Path, out: Path, use_vlm: bool = False, ocr: bool = Tr
             row["packaging"] = packaging_check(entry["packaging_truth"], b["packaging"], (b.get("audio_plan") or {}).get("sfx_merged", []), sfx_truth)
         if "cuts" in entry:
             row["cut_f1"] = boundary_f1([s["start"] for s in b["shots"][1:]], entry["cuts"], tol=float(entry.get("cut_tolerance", 0.1)),
-                                         ignore=entry.get("cuts_uncertain"))
+                                         ignore=entry.get("cuts_uncertain"),
+                                         spans=[(s["transition"]["start"], s["transition"]["end"]) if s.get("transition") else None
+                                                for s in b["shots"][1:]])
+        if entry.get("sudden"):
+            row["sudden"] = sudden_recall(entry["sudden"], ((b.get("moments") or {}).get("measured") or {}).get("sudden") or [])
         if entry.get("image_source"):
             srcs = {s["base"].get("image_source") for s in b["shots"]}
             row["image_source_ok"] = entry["image_source"] in srcs
@@ -309,6 +362,9 @@ def evaluate(labels_path: Path, out: Path, use_vlm: bool = False, ocr: bool = Tr
     summary = {"videos": len(rows), "videos_listed": len(spec["videos"]), **({"missing": missing} if missing else {}), "duration_weighted_accuracy": round(ok_dur / tot_dur, 3) if tot_dur else None,
                "video_accuracy_mean": round(sum(r["accuracy"] for r in rows if r["accuracy"] is not None) / max(1, sum(r["accuracy"] is not None for r in rows)), 3),
                "per_video": {r["id"]: r["accuracy"] for r in rows if r["accuracy"] is not None}, "vlm": use_vlm}
+    if by_res:
+        summary["by_resolution"] = _slice_table(by_res)
+        summary["by_camera"] = _slice_table(by_cam)
     if real_tot:
         summary["real_material_accuracy"] = round(real_ok / real_tot, 3)
         summary["real_material_per_video"] = {r["id"]: r["real_material_accuracy"] for r in rows if "real_material_accuracy" in r}
@@ -340,6 +396,11 @@ def evaluate(labels_path: Path, out: Path, use_vlm: bool = False, ocr: bool = Tr
         summary["cuts"] = {"truth": tp + fn, "found": tp, "false": fp,
                            "recall": round(tp / (tp + fn), 3) if tp + fn else None,
                            "precision": round(tp / (tp + fp), 3) if tp + fp else None}
+    suddens = [r["sudden"] for r in rows if "sudden" in r]
+    if suddens:
+        s_tot, s_hit, s_cand = (sum(x[k] for x in suddens) for k in ("truth", "found", "candidates"))
+        summary["sudden"] = {"truth": s_tot, "found": s_hit, "candidates": s_cand,
+                             "recall": round(s_hit / s_tot, 3) if s_tot else None}
     result = {"summary": summary, "rows": rows,
               "confusion_seconds": {g: {p: round(v, 1) for p, v in ps.items() if v} for g, ps in confusion.items() if any(ps.values())}}
     write_json(out / "eval_result.json", result)

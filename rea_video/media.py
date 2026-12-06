@@ -37,8 +37,8 @@ def passthrough_args() -> list[str]:
     return list(_PASSTHROUGH)
 
 
-def require_tools() -> None:
-    for tool in ("ffmpeg", "ffprobe"):
+def require_tools(tools: tuple[str, ...] = ("ffmpeg", "ffprobe")) -> None:
+    for tool in tools:
         if not shutil.which(tool):
             raise MediaError(f"{tool} not found on PATH")
 
@@ -46,10 +46,28 @@ def require_tools() -> None:
 def ffprobe(path: str | Path) -> dict:
     cmd = ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)]
     try:
-        out = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+        out = subprocess.run(cmd, check=True, capture_output=True, text=True, encoding="utf-8").stdout
     except subprocess.CalledProcessError as exc:  # pragma: no cover - depends on file
         raise MediaError(f"ffprobe failed: {exc.stderr.strip()}") from exc
     return json.loads(out)
+
+
+def duration_s(path: str | Path) -> float:
+    """A file's length in seconds: the container's, else its video stream's; 0.0 when neither can be read."""
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "format=duration:stream=duration",
+           "-of", "json", str(path)]
+    try:
+        data = json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True, encoding="utf-8").stdout or "{}")
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return 0.0
+    for v in (data.get("format", {}).get("duration"), *(s.get("duration") for s in data.get("streams") or [])):
+        try:
+            d = float(v)
+        except (TypeError, ValueError):
+            continue
+        if d > 0:
+            return d
+    return 0.0
 
 
 def _ratio(value: str | None) -> float:
@@ -104,9 +122,12 @@ def video_info(path: str | Path) -> VideoInfo:
         raise MediaError(f"no video stream in {path}")
     v = vstreams[0]
     fmt = data.get("format", {})
-    fps = _ratio(v.get("avg_frame_rate")) or _ratio(v.get("r_frame_rate")) or 30.0
     duration = float(v.get("duration") or fmt.get("duration") or 0.0)
-    nb = int(v.get("nb_frames") or 0) or int(round(duration * fps))
+    nb_raw = int(v.get("nb_frames") or 0)
+    avg = _ratio(v.get("avg_frame_rate"))
+    rfps = _ratio(v.get("r_frame_rate"))
+    fps = avg or (nb_raw / duration if nb_raw and duration > 0 else 0.0) or (rfps if 0 < rfps <= 120 else 30.0)
+    nb = nb_raw or int(round(duration * fps))
     rotation = 0
     for sd in v.get("side_data_list", []) or []:
         if "rotation" in sd:
@@ -147,7 +168,7 @@ def frame_times(path: str | Path, n: int, fps: float) -> np.ndarray | None:
         return None
     try:
         out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
-                              "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=120).stdout
+                              "-of", "csv=p=0", str(path)], capture_output=True, text=True, encoding="utf-8", timeout=120).stdout
         pts = sorted(float(x.strip().rstrip(",")) for x in out.split() if x.strip().rstrip(",") not in ("", "N/A"))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -176,6 +197,10 @@ def iter_frames(
     w, h = scaled_size(info, width)
     vf = []
     if fps:
+        if start is not None and start > 0:
+            # the first frame (half a frame past the seek point) at time zero, or the rate filter repeats it and every
+            # frame after it lands one late
+            vf.append("setpts=PTS-STARTPTS")
         vf.append(f"fps={fps:g}")
     if crop:
         cx, cy, cw, ch = crop
@@ -238,6 +263,45 @@ def extract_frame(path: str | Path, t: float, out_path: str | Path, width: int |
         cmd = ["ffmpeg", "-v", "error", "-y", "-sseof", "-3", "-i", str(path), "-update", "1", *vf, "-q:v", "2", str(out_path)]
         _run_ffmpeg(cmd, f"frame at {t:.2f}s")
     return out_path
+
+
+def extract_frames(path: str | Path, picks: list[tuple[int, str | Path]], width: int | None = None) -> list[Path]:
+    """Frames by index (decode order, as the frame track counts them) to JPEG files, all from one decode: the same
+    pictures extract_frame writes for those frames, without a seek and a decode from the key frame before each."""
+    if not picks:
+        return []
+    by_frame: dict[int, list[Path]] = {}
+    for n, out in picks:
+        by_frame.setdefault(max(0, int(n)), []).append(Path(out))
+    order = sorted(by_frame)
+    tmp = Path(tempfile.mkdtemp(prefix="rea_frames_"))
+    try:
+        sel = _any_frame(order)
+        vf = f"select='{sel}'" + (f",scale={width}:-2" if width else "")
+        cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(path), "-vf", vf, *passthrough_args(), "-q:v", "2", str(tmp / "f_%06d.jpg")]
+        _run_ffmpeg(cmd, f"{len(order)} frames")
+        got = sorted(tmp.glob("f_*.jpg"))
+        written = []
+        for k, n in enumerate(order):
+            for out in by_frame[n]:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                src = got[min(k, len(got) - 1)] if got else None
+                if src is None:
+                    continue
+                shutil.copyfile(src, out)
+                written.append(out)
+        return written
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _any_frame(frames: list[int]) -> str:
+    """select expression true on any of the frames, summed as a balanced tree: ffmpeg rejects expressions nested
+    deeper than 100, and a flat a+b+c+... nests one level per term."""
+    if len(frames) == 1:
+        return f"eq(n\\,{frames[0]})"
+    mid = len(frames) // 2
+    return f"({_any_frame(frames[:mid])}+{_any_frame(frames[mid:])})"
 
 
 def _run_ffmpeg(cmd: list[str], what: str) -> None:

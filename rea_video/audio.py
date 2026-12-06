@@ -101,6 +101,12 @@ def _seg_mask(segs: list[list[float]], n: int) -> np.ndarray:
     return m
 
 
+def speaks_in(audio: dict, start: float, end: float, min_s: float = 0.3) -> bool:
+    """Someone talks for at least min_s inside [start, end] (the voice segments of analyze_audio)."""
+    segs = ((audio or {}).get("voice") or {}).get("segments") or []
+    return sum(max(0.0, min(end, b) - max(start, a)) for a, b in segs) >= min_s
+
+
 def _chroma(S: np.ndarray, freqs: np.ndarray) -> np.ndarray:
     valid = (freqs > 60) & (freqs < 4000)
     pc = (np.round(12 * np.log2(freqs[valid] / 440.0)) + 9) % 12
@@ -127,7 +133,8 @@ def _f0(x: np.ndarray, segs: list[list[float]], max_frames: int = 240) -> dict:
     f0s = []
     starts = []
     for a, b in segs:
-        starts += list(range(int(a * SR), max(int(a * SR), int(b * SR) - frame), frame))
+        start, end = max(0, int(a * SR)), min(len(x), int(b * SR))
+        starts += list(range(start, max(start, end - frame), frame))
     if not starts:
         return {}
     for s in np.array(starts)[np.linspace(0, len(starts) - 1, num=min(max_frames, len(starts))).astype(int)]:
@@ -159,7 +166,8 @@ def vocal_style(x: np.ndarray, Sh: np.ndarray, freqs: np.ndarray, voice_segs: li
     lo, hi = int(SR / 500), int(SR / 70)
     f0 = []
     for a, b in voice_segs:
-        for s in range(int(a * SR), int(b * SR) - frame, hop):
+        start, end = max(0, int(a * SR)), min(len(x), int(b * SR))
+        for s in range(start, end - frame, hop):
             seg = x[s:s + frame]
             if np.sqrt(np.mean(seg ** 2)) < 0.01:
                 f0.append(0.0)
@@ -395,12 +403,19 @@ def analyze_audio(path: str, cut_times: list[float] | None = None, visual_marks:
     if x is None or len(x) < SR * 0.3:
         return {"has_audio": False}
     dur = len(x) / SR
+    rms_dbfs = float(20 * np.log10(np.sqrt(np.mean(x ** 2)) + 1e-9))
+    peak_dbfs = float(20 * np.log10(np.abs(x).max() + 1e-9))
+    if peak_dbfs <= -70.0:
+        return {"has_audio": True, "duration": round(dur, 3), "rms_dbfs": round(rms_dbfs, 1), "peak_dbfs": round(peak_dbfs, 1),
+                "silence_ratio": 1.0, "voice": {"present": False, "ratio": 0.0, "segments": []},
+                "music": {"present": False, "ratio": 0.0, "segments": []}, "sfx": {"count": 0, "events": []},
+                "speech_likely": False, "music_likely": False, "tempo_bpm": None, "beat_synced_edit": False, "energy_curve": []}
     S = _stft(x)
     freqs = np.fft.rfftfreq(N_FFT, 1 / SR)
     Sh, Sp = hpss(S)
     frame_db = 10 * np.log10((S ** 2).mean(axis=1) + 1e-12)
     peak_db = float(np.percentile(frame_db, 99))
-    silent = frame_db < peak_db - 45
+    silent = (frame_db < peak_db - 45) | (frame_db < -95)
 
     # ---------------- voice ----------------------------------------------------------------
     band = (freqs > 300) & (freqs < 3400)
@@ -440,8 +455,9 @@ def analyze_audio(path: str, cut_times: list[float] | None = None, visual_marks:
         beat_ac = float(ac[lo:hi].max() / (ac[0] + 1e-9)) if hi > lo and ac[0] > 0 else 0.0
         music_w.append(bool(bed or beat_ac > 0.35))
     speech_w, music_w = np.array(speech_w), np.array(music_w)
-    speech_segs = _runs(speech_w, 0.5)
-    music_segs = _runs(music_w, 0.5, min_len_s=1.5, merge_gap_s=1.0)
+    step_s = step * T_HOP
+    speech_segs = _runs(speech_w, step_s)
+    music_segs = _runs(music_w, step_s, min_len_s=1.5, merge_gap_s=1.0)
     speech_ratio = float(sum(b - a for a, b in speech_segs) / dur)
     music_ratio = float(sum(b - a for a, b in music_segs) / dur)
     voice = {"present": speech_ratio > 0.1, "ratio": round(speech_ratio, 3), "segments": speech_segs[:80]}
@@ -528,8 +544,10 @@ def merge_audio_with_vlm(audio: dict, whole: dict | None) -> dict:
         plan.append({"track": "voice", "rule": "A01-narration",
                      "what": ((T("TTS 旁白", "TTS voice-over") if n.get('type') == 'tts' else T("真人口播/对白", "human talking head / dialogue") if n.get('type') == 'human' else T("人声", "voice"))
                              + f"{T('，', ', ')}{n.get('voice') or voice.get('gender_hint') or ''}{T('，', ', ')}{n.get('style') or ''}").strip(T("，", ", ")),
-                     "how": T("capsule-cinema DoubaoTTSTool / UniversalTTSTool（或 MiniMax 克隆音色）；需要卡原时间窗时用时长可控 TTS",
-                              "capsule-cinema DoubaoTTSTool / UniversalTTSTool (or a MiniMax cloned voice); use duration-controlled TTS when it must fit the original time window"),
+                     "how": T("capsule-cinema DoubaoTTSTool / UniversalTTSTool（或 MiniMax 克隆音色）；需要卡原时间窗时用时长可控 TTS；"
+                              "按「脚本」里每句的语气生成，只在情绪转折的句子加语气标签，台词按说话的样子写（停顿、语气词），不按书面稿念",
+                              "capsule-cinema DoubaoTTSTool / UniversalTTSTool (or a MiniMax cloned voice); use duration-controlled TTS when it must fit the original time window; "
+                              "follow each line's delivery in the script, add tone tags only on the lines where the emotion turns, and write lines the way they are spoken (pauses, fillers), not as written copy"),
                      "segments": voice.get("segments", [])[:40], "lines": n.get("lines", [])[:60],
                      "real_material": n.get("type") == "human"})
     if music.get("present") or m.get("present"):
@@ -555,8 +573,10 @@ def merge_audio_with_vlm(audio: dict, whole: dict | None) -> dict:
     return {"sfx_merged": sfx[:300], "plan": plan, "mix": whole.get("mix", "")}
 
 
-def refine_with_stems(audio: dict, vocals_wav: str) -> dict:
-    """Re-measure the vocal style on the separated dry vocals (no BGM underneath, so pitch tracking is clean)."""
+def refine_with_stems(audio: dict, vocals_wav: str, repetition: bool = True) -> dict:
+    """Re-measure the vocal style on the separated dry vocals (no BGM underneath, so pitch tracking is clean).
+    repetition=False skips the whole-track chorus check: when the voice was found by speech recognition under a
+    score, the stem also carries the score's own singing, and only the transcribed stretches belong to the voice."""
     voice = audio.get("voice") or {}
     segs = voice.get("segments") or []
     if not voice.get("present") or not segs:
@@ -568,7 +588,10 @@ def refine_with_stems(audio: dict, vocals_wav: str) -> dict:
     freqs = np.fft.rfftfreq(N_FFT, 1 / SR)
     beats = np.array((audio.get("music") or {}).get("beats") or [], float)
     st = vocal_style(x, Sh, freqs, segs, beats)
-    if st:
+    if st and not repetition:
+        voice.update(st)
+        voice["style_measured_on"] = "vocals_stem"
+    elif st:
         rep = vocal_repetition(x, freqs)
         st["chorus_repeat_share"] = rep
         if rep > 0.1 and st["style"] == "speech":  # repeated melodic lines = a song (rap included); narration does not repeat

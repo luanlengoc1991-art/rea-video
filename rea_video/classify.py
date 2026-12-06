@@ -72,6 +72,17 @@ DET_WEIGHT = {"static_hold": 1.6, "still_motion": 1.4, "code_render": 1.0, "scre
 VLM_WEIGHT = 0.7
 
 
+def mix_text(m: dict) -> str:
+    """One production-mix entry for people: "实拍 100%", with the share no image reader has confirmed yet."""
+    s = f"{m['label_zh']} {m['ratio']:.0%}"
+    u = m.get("unconfirmed") or 0.0
+    if u >= m["ratio"] - 0.005 and u > 0:
+        return s + T("（待确认）", " (to confirm)")
+    if u >= 0.005:
+        return s + T("（其中 {u:.0%} 待确认）", " ({u:.0%} of it to confirm)", u=u)
+    return s
+
+
 def _sig(x: float) -> float:
     return 1.0 / (1.0 + math.exp(-x))
 
@@ -104,6 +115,8 @@ RULES = {
     # shaded pixels and many small bright peaks. Eval photo / 3D / AI frames on dark ground keep lit_smooth >= 0.47
     # and lit_peaks <= 10; a particle explainer video sits at lit_smooth 0.01-0.22, lit_peaks 5-67
     "fine_dark": {"dark": 0.4, "smooth": 0.3, "peaks": 4.0, "lit_max": 0.4, "lit_min": 0.002},
+    # measured twice with the same bounds: on the picture, and on its detail layer (the picture minus its smooth
+    # background), so a soft glow or gradient behind the graphics does not hide them
     # thin dark lines / dots on a light ground: fine_dark on the inverted picture, with a looser smoothness bound
     # (anti-aliased dark strokes shade more than glowing dots)
     "fine_light": {"smooth": 0.35},
@@ -240,17 +253,25 @@ def deterministic(f: dict, overlay: dict | None = None, text: dict | None = None
                     area=f.get('face_area', 0), faces=faces))
         graphic *= bf["graphic_factor"]
     fd = RULES["fine_dark"]
-    fine_dark = 0.0
-    if fd["lit_min"] < f.get("lit_ratio", 0.0):
-        fine_dark = (_sig((f.get("dark_ratio", 0.0) - fd["dark"]) / 0.05) * _sig((fd["smooth"] - f.get("lit_smooth", 1.0)) / 0.05)
-                     * _sig((f.get("lit_peaks", 0.0) - fd["peaks"]) / 1.0) * _sig((fd["lit_max"] - f.get("lit_ratio", 0.0)) / 0.04))
+
+    def _fine(ratio: float, smooth: float, peaks: float) -> float:
+        if ratio <= fd["lit_min"]:
+            return 0.0
+        return (_sig((f.get("dark_ratio", 0.0) - fd["dark"]) / 0.05) * _sig((fd["smooth"] - smooth) / 0.05)
+                * _sig((peaks - fd["peaks"]) / 1.0) * _sig((fd["lit_max"] - ratio) / 0.04))
+
+    plain = _fine(f.get("lit_ratio", 0.0), f.get("lit_smooth", 1.0), f.get("lit_peaks", 0.0))
+    detail = _fine(f.get("detail_ratio", 0.0), f.get("detail_smooth", 1.0), f.get("detail_peaks", 0.0))
+    by_detail = detail > plain
+    fine_dark = max(plain, detail)
     facts["fine_dark"] = round(fine_dark, 3)
     if fine_dark > 0.5:
-        ev.append(T("暗底上的亮部几乎全是细碎亮点/细线（亮部平滑过渡只占 {sm:.0%}，每百个亮像素 {pk:.0f} 个亮峰）：粒子/点云/线框类图形，"
+        sm, pk = (f.get("detail_smooth", 0.0), f.get("detail_peaks", 0.0)) if by_detail else (f.get("lit_smooth", 0.0), f.get("lit_peaks", 0.0))
+        ev.append(T("暗底上的亮部几乎全是细碎亮点/细线（{halo}亮部平滑过渡只占 {sm:.0%}，每百个亮像素 {pk:.0f} 个亮峰）：粒子/点云/线框类图形，"
                     "不是有明暗过渡的实拍、3D 表面或 AI 画面",
-                    "On a dark ground the lit part is almost all fine dots / thin lines (only {sm:.0%} of lit pixels shade gently, "
+                    "On a dark ground the lit part is almost all fine dots / thin lines ({halo}only {sm:.0%} of lit pixels shade gently, "
                     "{pk:.0f} bright peaks per 100 lit pixels): particle / point-cloud / wireframe graphics, not a shaded photo, 3D surface or AI picture",
-                    sm=f.get("lit_smooth", 0.0), pk=f.get("lit_peaks", 0.0)))
+                    sm=sm, pk=pk, halo=T("去掉平滑背景后，", "with the smooth background taken out, ") if by_detail else ""))
         graphic = max(graphic, fine_dark)
     # the same on a light ground: thin dark lines / dots (line art, generative ink, dot matrices). Pages of small text
     # are left to the screenshot cues (RULES["ui_text"]), they are a document rather than line art
@@ -330,7 +351,9 @@ def deterministic(f: dict, overlay: dict | None = None, text: dict | None = None
     pulldown = None
     if 0.12 <= dup <= 0.30 and per in (4, 5, 6) and reg > 0.25:
         pulldown = "24→30"
-    elif 0.50 <= dup <= 0.66 and per in (1, 2, 3):
+    elif 0.50 <= dup <= 0.66 and per in (1, 2, 3) and not (fps and fps < 47):
+        # 24 -> 60 needs a 60 fps file; in a 30 fps file every other frame repeating is a 15 fps source or a picture
+        # that barely moves (a camera filming a still phone screen, eval daihuo #10), not a generator's frame rate
         pulldown = "24→60"
     elif 0.03 <= dup <= 0.10 and per in (5, 6, 7) and reg > 0.25:
         pulldown = "25→30?"
@@ -386,32 +409,40 @@ def deterministic(f: dict, overlay: dict | None = None, text: dict | None = None
         live_hint += 1.0
         ev.append(T("容器元数据含拍摄设备信息（make/model/location）", "Container metadata carries capture-device tags (make/model/location)"))
     if ctx.get("native30") and no_repeats(f) and not pulldown:
-        live_hint += 0.9
-        ev.append(T("整片是原生 30fps、实拍类镜头没有 24fps 源的重复帧（{share:.0%} 时长）：手机直出常见，生成模型多输出 24fps",
-                    "The whole file is native 30fps and photographic shots carry no 24fps-source duplicate frames ({share:.0%} of the duration): typical of straight-from-phone footage, generators mostly output 24fps",
+        # weak: generators also emit 30fps, and frame interpolation leaves no duplicate frames
+        live_hint += 0.4
+        ev.append(T("整片是原生 30fps、实拍类镜头没有 24fps 源的重复帧（{share:.0%} 时长）：手机直出常见，但生成模型也能出 30fps、插帧也不留重复帧，只算弱证据",
+                    "The whole file is native 30fps and photographic shots carry no 24fps-source duplicate frames ({share:.0%} of the duration): common in straight-from-phone footage, but generators can output 30fps and frame interpolation leaves no duplicates, so this is weak evidence",
                     share=ctx.get('native30_share', 0)))
     live_hint = min(1.0, max(0.0, live_hint / 2.9))
     gen_tags0 = bool((provenance or {}).get("hints", {}).get("generator"))
+    plat_aigc = bool((provenance or {}).get("platform_aigc"))
+    if (gen_tags0 or plat_aigc) and not native_hfr and not cam_tags:
+        # Volumetric clouds, fire and film grain push spatial / temporal noise above camera thresholds on 30fps AI clips;
+        # when container or platform metadata declares AI and there is no HFR / camera tag, do not let noise zero out AI.
+        live_hint = min(live_hint, 0.45)
     degraded = bool(ctx.get("transcoded") and noise < 0.9)
     facts["transcode_degraded"] = degraded
-    if degraded and not pulldown and not gen_tags0 and ctx.get("native30") and facts["native_cadence"] and live_hint < 0.55:
-        # the noise is gone but the camera cadence is not: native 30fps file, and this shot has it too
-        live_hint = 0.55
-        ev.append(T("经过平台二次转码（{plat}），传感器噪声被压没了；但整片和这一镜都是原生 30fps、没有 24fps 源的重复帧，按手机实拍算",
-                    "Platform transcode ({plat}) has compressed the sensor noise away, but the file and this shot are native 30fps with no 24fps-source duplicate frames: counted as phone footage",
+    if degraded and not pulldown and not (gen_tags0 or plat_aigc) and ctx.get("native30") and facts["native_cadence"] and live_hint < 0.55:
+        # the noise is gone but the camera cadence is not: native 30fps file, and this shot has it too (a weak lean only)
+        live_hint = 0.52
+        ev.append(T("经过平台二次转码（{plat}），传感器噪声被压没了；但整片和这一镜都是原生 30fps、没有 24fps 源的重复帧，略偏手机实拍（生成模型也能出 30fps，插帧也不留重复帧）",
+                    "Platform transcode ({plat}) has compressed the sensor noise away, but the file and this shot are native 30fps with no 24fps-source duplicate frames: a slight lean to phone footage (generators can output 30fps too, and frame interpolation leaves no duplicates)",
                     plat=join(ctx.get("platform", []))))
-    elif degraded and not pulldown and not gen_tags0 and live_hint < 0.45:
+    elif degraded and not pulldown and not (gen_tags0 or plat_aigc) and live_hint < 0.45:
         # compression erased the sensor noise: its absence no longer argues for AI
         live_hint = 0.45
         ev.append(T("经过平台二次转码（{plat}），传感器噪声被压没了：噪声类证据失效，实拍还是 AI 主要看帧率和画面内容",
                     "Platform transcode ({plat}) has compressed the sensor noise away: noise cues no longer apply, live action vs AI rests on frame rate and picture content",
                     plat=join(ctx.get("platform", []))))
-    if live_hint > 0.6:
+    if live_hint > 0.6 and (noise > 0.9 or tnoise > 0.8):
         ev.append(T("时域噪声 {tn:.2f}、逐像素不变比例 {zero:.0%}：存在传感器噪声，符合实拍",
                     "Temporal noise {tn:.2f}, {zero:.0%} of pixels unchanged frame to frame: sensor noise is present, consistent with live action", tn=tnoise, zero=zero))
     gen_tags = bool((provenance or {}).get("hints", {}).get("generator"))
     if gen_tags:
         ev.append(T("容器元数据包含生成式工具/AIGC 标识：", "Container metadata carries a generative tool / AIGC label: ") + ", ".join(provenance["hints"]["generator"][:3]))
+    if plat_aigc:
+        ev.append(T("平台元数据声明内容由 AI 生成", "Platform metadata declares AI-generated content"))
 
     speech = bool((audio or {}).get("speech_likely"))
     if faces > 0.6 and family in ("dynamic", "mostly_static") and f.get("camera") in ("static", "static_with_subject_motion"):
@@ -468,7 +499,7 @@ def deterministic(f: dict, overlay: dict | None = None, text: dict | None = None
     if hints:
         # a runner-up at most: enough to show up in the probabilities, never enough to win on hints alone
         s["film_footage"] += 0.25 * photo * len(hints)
-    if gen_tags:
+    if gen_tags or plat_aigc:
         s["ai_video"] += 1.0
         s["avatar"] += 0.3
     probs = _norm(s)
@@ -530,14 +561,17 @@ def fuse(det: dict[str, float], vlm: dict[str, float] | None, family: str, major
     for k in LABELS:
         members.setdefault(group_of(k), []).append(k)
     out: dict[str, float] = {}
+    tools_group, reader_group = max(dg, key=dg.get), max(vg, key=vg.get)
     for g, ks in members.items():
         # the group trusts the tools as much as their favourite member; constraints scale it like its members
         w = DET_WEIGHT[max(ks, key=lambda k: det.get(k, 0.0))]
         cons = sum(sub[k] for k in ks) / (sum(raw[k] for k in ks) or 1e-12)
         gs = _log_pool(dg.get(g, 0.0), vg.get(g, 0.0), w) * cons
-        inner = sum(sub[k] for k in ks) or 1e-12
+        # the tools favoured another group, so their spread inside this one says little: the image reader picks the subtype
+        pick = {k: vlm[k] * mult[k] for k in ks} if g == reader_group != tools_group and any(vlm[k] * mult[k] for k in ks) else sub
+        inner = sum(pick[k] for k in ks) or 1e-12
         for k in ks:
-            out[k] = gs * sub[k] / inner
+            out[k] = gs * pick[k] / inner
     # the answer must be one that some source actually backs (top-2 of the deterministic layer
     # or of the model, or a member of the group either one ranks first), not a compromise nobody voted for
     backed = {k for src in (det, vlm) for k, _ in sorted(src.items(), key=lambda kv: -kv[1])[:2]}
@@ -629,11 +663,15 @@ def drop_scene_text(layers: list[dict], label: str, vlm_overlay: list | None) ->
             keep.append(l)
             continue
         if isinstance(vlm_overlay, list):
-            scene = not any(_same_words(t, str(o)) for t in l["texts"] for o in vlm_overlay)
+            said = [t for t in l["texts"] if any(_same_words(t, str(o)) for o in vlm_overlay)]
+            scene = not said
+            if said and len(said) < len(l["texts"]):  # one track can mix a subtitle with keyboard letters filmed behind it
+                dropped.append(dict(l, texts=[t for t in l["texts"] if t not in said]))
+                l = dict(l, texts=said)
         else:
             scene = (l.get("drift") or 0.0) > SCENE_TEXT_DRIFT
         (dropped if scene else keep).append(l)
-    return keep, [t for l in dropped for t in l["texts"][:3]]
+    return keep, list(dict.fromkeys(t for l in dropped for t in l["texts"][:3]))
 
 
 OVERLAY_KIND_ZH = LangDict({"subtitle": "字幕", "title": "标题", "label": "文字标注", "static_graphic": "图形贴片", "layout_template": "版式模板",

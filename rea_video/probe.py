@@ -130,6 +130,39 @@ def parse_aigc(value: str) -> dict | None:
             "content_propagator": data.get("ContentPropagator", ""), "propagate_id": data.get("PropagateID", "")}
 
 
+def _meta_flag_is_true(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value == 1
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes")
+    return False
+
+
+def platform_aigc(meta: dict | None) -> str | None:
+    """Does post-level platform metadata (--meta) carry an explicit AI-generated declaration?
+    Accepts normalized booleans (`aigc`, `aigc_declared`, `is_aigc`) as well as Douyin / TikTok API shapes
+    (`aigc_info.aigc_label_type`, `risk_infos.content`)."""
+    if not isinstance(meta, dict):
+        return None
+    for key in ("aigc", "aigc_declared", "is_aigc"):
+        val = meta.get(key)
+        if _meta_flag_is_true(val):
+            return T("平台元数据声明：内容由 AI 生成", "Platform metadata declares AI-generated content")
+        if isinstance(val, dict) and (val.get("declared") is True or str(val.get("label", "")).strip() in ("1", "2", "3")):
+            return T("平台元数据声明：内容由 AI 生成", "Platform metadata declares AI-generated content")
+    info = meta.get("aigc_info")
+    if isinstance(info, dict) and str(info.get("aigc_label_type", "")).strip() in ("1", "2"):
+        return T("平台元数据声明：内容由 AI 生成", "Platform metadata declares AI-generated content")
+    risk = meta.get("risk_infos")
+    if isinstance(risk, dict):
+        content = str(risk.get("content") or "").strip()
+        if re.search(r"AI\s*生成|AIGC", content, re.I):
+            return content
+    return None
+
+
 def _printable_strings(raw: bytes, min_len: int = 6) -> str:
     return " ".join(m.decode("ascii") for m in re.findall(rb"[\x20-\x7e]{%d,}" % min_len, raw))
 
@@ -146,15 +179,21 @@ def provenance(info: VideoInfo) -> dict:
         short = key.split(".", 1)[-1]
         if short in CAMERA_KEYS:
             hints["camera"].append(f"{short}={value}")
-        if any(a in short for a in AIGC_KEYS) or re.search(r"\baigc\b", value, re.I):
-            aigc = parse_aigc(value) or {"label": "", "meaning": T("无法解析", "could not be parsed"), "raw": value[:200]}
-            strong = aigc.get("label") in ("1", "2", "3")
+        is_aigc_key = any(a in short for a in AIGC_KEYS)
+        parsed = parse_aigc(value) if is_aigc_key or re.search(r"\baigc\b", value, re.I) else None
+        if parsed and not is_aigc_key and short in FREE_TEXT_KEYS and parsed["label"] not in ("1", "2", "3"):
+            parsed = None  # typed text that mentions AIGC; a real label in a comment tag carries a valid value
+        if parsed or is_aigc_key:
+            cand = parsed or {"label": "", "meaning": T("无法解析", "could not be parsed"), "raw": value[:200]}
+            strong = cand.get("label") in ("1", "2", "3")
+            if aigc is None or strong or not aigc.get("label"):
+                aigc = cand
             evidence.append({"kind": "aigc_label", "detail": T("AIGC 隐式标识 Label={l}（{m}），生成服务方编码 {p}",
                                                                "Implicit AIGC label Label={l} ({m}), content producer code {p}",
-                                                               l=aigc.get('label'), m=aigc.get('meaning'), p=aigc.get('content_producer') or '—'),
+                                                               l=cand.get('label'), m=cand.get('meaning'), p=cand.get('content_producer') or '—'),
                              "weight": "strong" if strong else "weak"})
-            if aigc.get("label") == "1":
-                hints["generator"].append(T("AIGC 标识（{m}）", "AIGC label ({m})", m=aigc.get('meaning')))
+            if cand.get("label") == "1":
+                hints["generator"].append(T("AIGC 标识（{m}）", "AIGC label ({m})", m=cand.get('meaning')))
 
     # tags a tool writes about itself (encoder, handler, software ...) versus text a person typed (title,
     # description, comment ...): a generator named in typed text is what the video is about, not how it was made

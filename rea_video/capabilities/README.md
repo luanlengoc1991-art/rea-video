@@ -26,6 +26,10 @@ models（具体模型/工具，带边界、价格、许可、来源）
   - `threed`：3D 生成
   - `analysis`：拉片用的 VLM 和确定性工具
   - `render-post`：代码渲染、合成、超分、补帧
+- **prompting.yaml**：各模型的提示词写法和关键帧要求，按模型 id 索引：
+  - 结构、语言、长度、多镜头和时间怎么写、参考素材怎么指代、台词和声音、不想要的内容怎么写、运镜、首帧 / 首尾帧模式下写什么、对帧图的要求、自动改写开关、已知问题
+  - `basis` 标主要来源，`unverified` 列没核实或来源互相矛盾的地方；开头的 `keyframes` 是所有模型通用的关键帧做法
+  - 查看：`rea-video models <id>`；复刻方案按哪个模型规划，就带上哪个模型的写法
 - **routing.yaml**：包含以下几部分
   - 信号定义
   - 两级拆分规则（剪辑镜头 → 生成单元 → 分层）
@@ -40,7 +44,7 @@ models（具体模型/工具，带边界、价格、许可、来源）
 | `status` | `ga` / `preview` / `limited` / `deprecated` / `shutdown`；路由器跳过 shutdown |
 | `access` | `app` / `api` / `api-aggregator` / `open-weights` |
 | `primitives` | 支持的原语 |
-| `limits` | 时长、分辨率、参考数量、关键帧数等边界 |
+| `limits` | 时长、分辨率、参考数量、关键帧数等边界；`exclusive_inputs` 列出不能放进同一个请求的几组输入（如首尾帧和参考图），复刻方案按它给每个生成单元选一种模式 |
 | `cost.usd_per_s` | 相对成本，用于路由排序和预算估算 |
 | `license` | `commercial: true / false / conditional`，附说明；`regions_excluded` 列出地区限制 |
 | `verified.basis` | 可信度从高到低：`probe`（我们自测）> `user`（用户实测）> `vendor`（官方）> `third-party`（第三方）> `knowledge`（常识或训练知识） |
@@ -49,7 +53,7 @@ models（具体模型/工具，带边界、价格、许可、来源）
 
 ## 维护流程
 
-1. **新增或更新模型**：编辑对应的 `models/*.yaml`，写明来源链接和 `verified.date`。
+1. **新增或更新模型**：编辑对应的 `models/*.yaml`，写明来源链接和 `verified.date`；视频模型同时在 `prompting.yaml` 里补它的提示词写法。
 2. **校验**：运行 `python3 scripts/validate_capabilities.py --matrix`。脚本检查 schema、引用完整性、"首选模型是否真的支持该原语"、原语空缺和过期条目（超过 90 天）。
 3. **用户实测结论**（例如"GPT Image 2.5 的中文字最好"）：写进 `strengths`，并把 `basis` 标为 `user`。
 4. **模型下线**：把 `status` 改成 `shutdown`，条目保留，同时从路由规则里移除。
@@ -58,5 +62,7 @@ models（具体模型/工具，带边界、价格、许可、来源）
 ## 已知待补
 
 - 很多条目的发布月份和细节规格来自第三方汇总，标为 `medium` 或 `low`，需要用探针或官方文档复核。
-- Kling 4.0 正式版预计 2026-10 上线，需要复核规格。
-- 尚未收录：海外 UGC 数字人平台（HeyGen 等）、Pika、Higgsfield 套件、更多国内图像模型（即梦图片、可图等）、剪映 / CapCut 导出能力。
+- 有几个模型是 MiniMax H3 重新训练的版本（Pika H3 Flex、HeyGen Video 1、Utopai X、P-Video-2-Pro），许可要连同 H3 的许可一起看。
+- 这些模型官方没公开提示词写法，`prompting.yaml` 里暂缺：HappyHorse 1.0、SkyReels V4、Grok Imagine Video 1.5 Lite、Utopai X、P-Video-2-Pro、Higgsfield Genjutsu。
+- 只查到传闻、没有官方页面的没有收录：Veo 3.2 / 4、Gemini Omni Pro、Runway Gen-5、Luma Ray 4、混元 Video 2.0、Midjourney Video V2。
+- 尚未收录：即梦图片、可图、剪映 / CapCut 的数字人和导出能力，蝉镜、闪剪等国内数字人工具（没有找到模型层面的发布信息）。

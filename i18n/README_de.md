@@ -9,11 +9,16 @@ Reverse Engineering für beliebige Videos.
 
 Shot für Shot: gedreht, mit KI generiert oder programmiert? Und wie baut man es nach?
 
-[Website](https://www.reavideo.ai) | [中文](README_zh.md) | [English](../README.md) | [Русский](README_ru.md) | [日本語](README_ja.md) | [한국어](README_ko.md) | [Español](README_es.md) | [Português](README_pt.md) | [Français](README_fr.md) | Deutsch
+Jede Analyse wird im Format **[VIDEO.md](https://videomd.github.io/videomd/)** geschrieben, einem offenen Format, das Agenten Ebene für Ebene lesen.
+
+[Website](https://www.reavideo.ai) | [中文](README_zh.md) | [English](../README.md) | [Русский](README_ru.md) | [日本語](README_ja.md) | [한국어](README_ko.md) | [Español](README_es.md) | [Português](README_pt.md) | [Français](README_fr.md) | Deutsch | [Tiếng Việt](README_vi.md) | [বাংলা](README_bn.md) | [Türkçe](README_tr.md)
+
+**⚠️ Notice: rea-video is an open-source project. I have not launched and will not launch any cryptocurrency token. Any token using this project’s name is not affiliated with me, and I do not endorse it or accept fees from it. Please be cautious of scams.**
 
 [![Stars](https://img.shields.io/github/stars/JuneYaooo/rea-video?style=flat)](https://github.com/JuneYaooo/rea-video/stargazers)
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.10-blue)
 ![Agent](https://img.shields.io/badge/runs%20in-Claude%20Code%20%7C%20Codex-8A2BE2)
+[![Output: VIDEO.md](https://img.shields.io/badge/output-VIDEO.md-3d4fd6)](https://videomd.github.io/videomd/)
 
 <a href="https://trendshift.io/repositories/334878" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/334878/daily" alt="JuneYaooo/rea-video | Trendshift" width="250" height="55"></a>
 
@@ -37,22 +42,10 @@ Installiere https://github.com/JuneYaooo/rea-video und nimm dann dieses Video au
 
 Der Agent installiert die CLI, liest sich in den Ablauf ein und erledigt den Rest. Voraussetzung sind ffmpeg und Python 3.10+.
 
-<details><summary>Manuell installieren</summary>
+Die Analysen sind rundum erneuert. Jede liefert zwei Ergebnisse:
 
-```bash
-brew install ffmpeg            # sudo apt install ffmpeg
-git clone https://github.com/JuneYaooo/rea-video && cd rea-video
-bash scripts/install_skill.sh  # installiert die CLI (pip, sonst pipx / lokales .venv) und verlinkt den Skill → ~/.claude, ~/.codex, ~/.agents
-rea-video --help
-```
-
-</details>
-
-Am Ende hast du:
-
-- eine Zusammenfassung in einer Zeile, z. B. „41 % KI-Video + 59 % Code-UI, 8 s echte Bildschirmaufnahme, Stockmusik mit 122 BPM“
-- einen Remake-Plan, aufgeteilt in: was du drehst, was du generierst und was du programmierst
-- einen vollständigen `report.html` mit Frames zu jedem Shot, Belegen, Prompts, Notizen zu Kamera und Licht und der Audioanalyse
+- **Bericht** (`report.html` / PDF), für dich: leserfreundlicher und klarer aufgebaut, damit du leichter lernst und verstehst, wie das Video gemacht wurde und wie du es nachbaust.
+- **[VIDEO.md](https://videomd.github.io/videomd/)**, für deine KI: in Ebenen gegliedert, sodass die KI nur liest, was eine Frage braucht, und weniger Tokens verbraucht.
 
 Optional kannst du ein Modell anbinden, das Video versteht – Gemini oder Doubao, beides geht: Gib dem Agenten einfach Endpoint und Key. Dann wird die Einstufung echt/KI/3D genauer, und zu jedem Shot gibt es einen rekonstruierten Prompt. Ohne Modell geht es auch; kann dein Agent Bilder sehen, schaut er sich die unsicheren Shots selbst an.
 
@@ -118,12 +111,6 @@ Erkennt richtig, dass der Song KI-generiert ist (er stammt aus Suno). Das Vision
 Komplett echt gedreht: Handy-Rig von oben, ein Teppich, eine Kameraposition, kein Voice-over, Raumton plus Stock-BGM. Nach dem Transcoding durch die Plattform hielt das Offline-Tool 35 % für KI; nach der Prüfung durch den Agenten waren es 97 % Realaufnahmen.<br>
 <a href="../docs/cases/videos/unboxing.mp4">Video</a> · <a href="../docs/cases/unboxing/report_en.md">Bericht</a>
 </td>
-<td width="50%" valign="top">
-<a href="../docs/cases.md#7-ai-与真人混合用自己的出镜视频生成带货片"><img src="../docs/cases/ai_daihuo/thumb.jpg"></a><br>
-<b>Hybrid aus KI und echter Person</b> · 58 s · 21 Shots<br>
-75 % echt (Talking Head + abgefilmter Handybildschirm), 25 % KI: Die Creatorin hat Jimeng einen Clip von sich vor der Kamera und zwei Produktfotos gegeben und daraus ein Produktsegment mit „echter Person“ generieren lassen. Verraten haben den KI-Teil das Jimeng-Wasserzeichen und verstümmelter Text auf der Geschenkbox.<br>
-<a href="../docs/cases/videos/ai_daihuo.mp4">Video</a> · <a href="../docs/cases/ai_daihuo/report_en.md">Bericht</a>
-</td>
 </tr>
 </table>
 
@@ -157,6 +144,23 @@ Gleicher Tausch: ein eigenes, neues Produkt; englischer Sticker → chinesische 
 
 Die HD-Vergleichsvideos laufen mit dem Originalton. Originale und OiiOii-Versionen stammen aus den Artikeln und sind nur zum Vergleich dabei.
 
+Das Remake geht auch mit [ChatCut](https://chatcut.io/r/github-e4rd), einem gehosteten KI-Videoeditor: Kein Modell muss eingerichtet werden, und die generierten Shots landen auf einer Timeline, die du weiter bearbeiten kannst. <sub>Sponsor</sub>
+
+## Sponsoren
+
+rea-video ist kostenlos und Open Source. Sponsoren helfen, es weiter zu pflegen.
+
+<table><tr>
+<td align="center" width="200"><a href="https://chatcut.io/r/github-e4rd"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/brand/chatcut-logo-light.svg">
+  <img src="../docs/brand/chatcut-logo-dark.svg" height="32" alt="ChatCut">
+</picture></a></td>
+<td><b><a href="https://chatcut.io/r/github-e4rd">ChatCut</a></b> ist ein KI-Videoeditor für Claude Code und Codex: Er generiert die Shots, schneidet sie auf einer Timeline und exportiert das fertige Video.<br>
+<a href="https://chatcut.io/r/github-e4rd">ChatCut kostenlos testen</a></td>
+</tr></table>
+
+<sub>Gesponsert · <a href="https://reavideo.ai/en/contact/">Sponsor werden</a></sub>
+
 ## Genauigkeit
 
 Wie zuverlässig rea-video erkennt, wie ein Shot entstanden ist (gewichtet nach Shot-Länge):
@@ -175,7 +179,7 @@ Echte Assets werden zu 97–99 % erkannt; bei neun von Hand annotierten Clips we
 
 ## Wie es funktioniert
 
-![rea-video-Pipeline](../docs/rea-flow_de.svg)
+![rea-video-Pipeline](../docs/flow/rea-flow_de.svg)
 
 1. Zerlegen: Video in Shots schneiden, Ton in Stimme, Musik und Effekte trennen.
 2. Belege sammeln: Frames vermessen (Frame-Takt, Sensorrauschen, ob sich das ganze Bild wie eine einzige Ebene verschiebt, AIGC-Tags in den Metadaten), Bilder anschauen (Hände, Text, Physik), hinhören (BPM, Tonart, Gesang oder Sprache).
@@ -210,6 +214,22 @@ Nein. Der reine Tool-Modus läuft offline, kostet nichts und ist bei Originaldat
 <summary>Baut es das ganze Video automatisch nach?</summary>
 
 Teilweise. Mit installiertem [capsule-cinema](https://github.com/JuneYaooo/capsule-cinema) werden KI-Shots automatisch generiert und wieder an ihre Stelle in der Original-Timeline gesetzt. Realfilm-Shots drehst du selbst nach Drehplan, Code-Shots schreibt der Agent als Remotion-Projekt. Mehr dazu in [docs/replicate.md](../docs/replicate.md).
+
+</details>
+
+<details>
+<summary>Kann es ein Kurzdrama mit mehreren Folgen zerlegen?</summary>
+
+rea-video arbeitet immer nur mit einem einzelnen Video. Für Kurzdramen mit durchgehender Handlung über mehrere Folgen siehe [rea-toon](https://github.com/JuneYaooo/rea-toon).
+
+</details>
+
+<details>
+<summary>Was ist VIDEO.md, und warum schreibt rea-video eine?</summary>
+
+Jeder Skill hat seine `SKILL.md`, jedes Video seine `VIDEO.md`. Es ist ein offenes Format für Videoanalysen, gemacht, damit ein Modell nur liest, was eine Frage braucht. Eine vollständige Analyse umfasst Hunderttausende Tokens; VIDEO.md ordnet sie in Ebenen: eine Karte mit einigen hundert Tokens, eine Übersicht mit Karte aller Dateien, eine Timeline mit einer Zeile pro Einstellung, dann eine Datei pro Einstellung. Jede Datei nennt ihre Größe, und was im Bild zu sehen ist, bleibt getrennt von dem, was die Werkzeuge ableiten.
+
+rea-video schreibt in jeden Ausgabeordner eine (`out/ref/VIDEO.md`), und sein Agent-Skill liest sie statt der Rohdaten. Andere Agenten und Werkzeuge können sie lesen, ohne rea-video zu kennen: `pip install videomd`, dann `videomd check out/ref`. Spezifikation und Leitfäden gibt es unter [videomd.github.io/videomd](https://videomd.github.io/videomd/).
 
 </details>
 

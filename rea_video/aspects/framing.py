@@ -9,7 +9,7 @@ import numpy as np
 
 from ..i18n import LangDict, T, join, semi
 
-from .base import FILMED, PHOTOGRAPHIC, Aspect, Field, ShotCtx, field_table, register, seen, weighted_mode
+from .base import Aspect, Field, ShotCtx, field_table, filmed_shots, register, seen, weighted_mode
 
 SIZES = LangDict({"ecu": "大特写", "cu": "特写", "mcu": "近景", "ms": "中景", "fs": "全景", "ls": "远景"},
                  en={"ecu": "extreme close-up", "cu": "close-up", "mcu": "medium close-up", "ms": "medium shot", "fs": "full shot",
@@ -66,11 +66,13 @@ class Framing(Aspect):
         s = seen(shot, self.key, "shot_size")
         size = m.get("shot_size") if m.get("subject") == "face" else (s.get("agent") or s.get("vlm") or m.get("shot_size"))
         ang = seen(shot, self.key, "camera_angle")
-        return {"shot_size": size, "camera_angle": ang.get("agent") or ang.get("vlm"), "position": m.get("position"),
+        from .vocab import show
+
+        return {"shot_size": show(size), "camera_angle": show(ang.get("agent") or ang.get("vlm")), "position": m.get("position"),
                 "subject": m.get("subject")}
 
     def summarize(self, shots: list[dict], b: dict) -> dict:
-        main = [r for r in shots if r["base"]["label"] in FILMED] or [r for r in shots if r["base"]["label"] in PHOTOGRAPHIC]
+        main = filmed_shots(shots, b)
         if not main:
             return {}
         tot = sum(r["duration"] for r in main)

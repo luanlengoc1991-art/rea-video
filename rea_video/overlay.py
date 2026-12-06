@@ -22,10 +22,24 @@ from .util import LOG, OCR_LANGS, fetch
 # model, which finds Japanese text lines fine; only the recognizer's character set has to change. The ONNX
 # files from RapidOCR carry their character list in the model metadata, so no separate dict is needed.
 _REC_MODELS = {
+    # for all-English text: keeps the spaces the bundled model tends to drop around digits ("Sale 2026/11/23");
+    # it cannot read Chinese, so mixed text stays on zh
+    "en": ("en_PP-OCRv4_rec_mobile.onnx",
+           "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx",
+           "e8770c967605983d1570cdf5352041dfb68fa0c21664f49f47b155abd3e0e318"),
     "ja": ("japan_PP-OCRv4_rec_mobile.onnx",
            "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv4/rec/japan_PP-OCRv4_rec_mobile.onnx",
            "e1075a67dba758ecfc7ebc78a10ae61c95ac8fb66a9c86fab5541e33f085cb7a"),
+    # PP-OCRv5: the v5 Korean recognizer is smaller than v4 (13.5 vs 24 MB) and read more lines exactly on
+    # Korean subtitles drawn over real frames (see _NO_ANGLE_CLS for the other half of making Korean work)
+    "ko": ("korean_PP-OCRv5_rec_mobile.onnx",
+           "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile.onnx",
+           "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b"),
 }
+# Languages read without the text-direction classifier. The bundled classifier flips many Hangul line crops
+# by 180 degrees, and the recognizer then reads the upside-down line as noise ("단 3분 만에 완성되는 초간단
+# 레시피" -> "피 극궁어") or drops it under the score floor. Subtitles and captions are upright anyway.
+_NO_ANGLE_CLS = {"ko"}
 _OCR: dict = {}  # language -> RapidOCR instance, or None when it could not be loaded
 
 
@@ -74,12 +88,18 @@ class _RapidOCR3:
     """rapidocr 3.x (used on Python >= 3.13, where rapidocr-onnxruntime has no release) behind the
     rapidocr-onnxruntime call shape: ocr(img) -> ([[box, text, score], ...] or None, elapse)."""
 
-    def __init__(self, rec_model_path: str | None = None):
+    def __init__(self, rec_model_path: str | None = None, use_cls: bool | None = None, intra_op_num_threads: int | None = None, use_dml: bool = False):
         from rapidocr import RapidOCR  # type: ignore
 
         params = {"Global.log_level": "warning"}
+        if intra_op_num_threads:
+            params["EngineConfig.onnxruntime.intra_op_num_threads"] = intra_op_num_threads
+        if use_dml:
+            params["EngineConfig.onnxruntime.use_dml"] = True
         if rec_model_path:  # its character list is read from the ONNX metadata, as with rapidocr-onnxruntime
             params["Rec.model_path"] = rec_model_path
+        if use_cls is not None:
+            params["Global.use_cls"] = use_cls
         self._ocr = RapidOCR(params=params)
 
     def __call__(self, img):
@@ -129,18 +149,23 @@ def ocr_workers() -> int:
 
 def _ocr_engine(**kwargs):
     """An OCR engine on the CPU (a few threads, see ocr_threads)."""
+    kwargs.setdefault("intra_op_num_threads", ocr_threads())
     try:
         from rapidocr_onnxruntime import RapidOCR  # type: ignore
     except ImportError:
         return _RapidOCR3(**kwargs)
-    return RapidOCR(intra_op_num_threads=ocr_threads(), inter_op_num_threads=1, **kwargs)
+    return RapidOCR(inter_op_num_threads=1, **kwargs)
 
 
 def _gpu_engine(**kwargs):
     """An OCR engine on the graphics card (DirectML). Raises when the card cannot run the models."""
-    from rapidocr_onnxruntime import RapidOCR  # type: ignore
+    kwargs.setdefault("intra_op_num_threads", ocr_threads())
+    try:
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore
 
-    eng = RapidOCR(det_use_dml=True, cls_use_dml=True, rec_use_dml=True, intra_op_num_threads=ocr_threads(), inter_op_num_threads=1, **kwargs)
+        eng = RapidOCR(det_use_dml=True, cls_use_dml=True, rec_use_dml=True, inter_op_num_threads=1, **kwargs)
+    except ImportError:
+        eng = _RapidOCR3(use_dml=True, **kwargs)
     eng(np.full((96, 320, 3), 255, np.uint8))  # a card that cannot run the models fails here, not mid-video
     return eng
 
@@ -180,7 +205,9 @@ def get_ocr():
         if key in _OCR:
             return _OCR[key]
     try:
-        kwargs = {"rec_model_path": str(rec_model(lang))} if lang in _REC_MODELS else {}
+        kwargs: dict = {"rec_model_path": str(rec_model(lang))} if lang in _REC_MODELS else {}
+        if lang in _NO_ANGLE_CLS:
+            kwargs["use_cls"] = False  # rapidocr-onnxruntime takes it as a constructor option too
         with _OCR_LOCK:
             if lang not in _GPU:
                 _GPU[lang] = None

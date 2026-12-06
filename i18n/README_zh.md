@@ -9,11 +9,16 @@
 
 逐个镜头看一条视频是拍的、AI 生成的还是代码做的，再告诉你怎么复刻。
 
-[官网](https://www.reavideo.ai) | 中文 | [English](../README.md) | [Русский](README_ru.md) | [日本語](README_ja.md) | [한국어](README_ko.md) | [Español](README_es.md) | [Português](README_pt.md) | [Français](README_fr.md) | [Deutsch](README_de.md)
+每次拆解都按 **[VIDEO.md](https://videomd.github.io/videomd/zh/)** 格式输出：一个给 agent 逐层读的开放视频拆解格式。
+
+[官网](https://www.reavideo.ai) | 中文 | [English](../README.md) | [Русский](README_ru.md) | [日本語](README_ja.md) | [한국어](README_ko.md) | [Español](README_es.md) | [Português](README_pt.md) | [Français](README_fr.md) | [Deutsch](README_de.md) | [Tiếng Việt](README_vi.md) | [বাংলা](README_bn.md) | [Türkçe](README_tr.md)
+
+**⚠️ 声明：rea-video 是一个开源项目，本人从未发行、也不会发行任何加密代币。任何使用本项目名称的代币均与本人无关，我也不会为其背书或领取相关收益。请勿相信，谨防受骗。**
 
 [![Stars](https://img.shields.io/github/stars/JuneYaooo/rea-video?style=flat)](https://github.com/JuneYaooo/rea-video/stargazers)
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.10-blue)
 ![Agent](https://img.shields.io/badge/runs%20in-Claude%20Code%20%7C%20Codex-8A2BE2)
+[![Output: VIDEO.md](https://img.shields.io/badge/output-VIDEO.md-3d4fd6)](https://videomd.github.io/videomd/zh/)
 
 <a href="https://trendshift.io/repositories/334878" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/334878/daily" alt="JuneYaooo/rea-video | Trendshift" width="250" height="55"></a>
 
@@ -37,24 +42,19 @@ rea-video 是给 AI agent 用的。打开 Claude Code、Codex 这类能跑命令
 
 agent 会自己装好命令行工具、看懂拆解流程，然后一路跑完。电脑上需要有 ffmpeg 和 Python 3.10 以上。
 
-<details><summary>手动安装</summary>
+拆解结果全面升级，一次拆解出两份：
 
-```bash
-brew install ffmpeg            # sudo apt install ffmpeg
-git clone https://github.com/JuneYaooo/rea-video && cd rea-video
-bash scripts/install_skill.sh  # 装命令行工具（pip 不让装时改用 pipx 或仓库内 .venv），并把 skill 链接到各 agent 目录
-rea-video --help
-```
-
-</details>
-
-跑完你会拿到：
-
-- 一句话结论，比如「AI 视频 41% + 代码界面 59%，有 8 秒真实录屏，曲库配乐 122 BPM」
-- 复刻方案，按实拍、AI 生成、代码分开写
-- 完整报告 `report.html`：逐镜头截图、判断依据、提示词、拍法和声音拆解
+- **报告**（`report.html` / PDF）：给你看。更加阅读友好，结构更合理，方便学习和理解这条视频是怎么做的、怎么复刻。
+- **[VIDEO.md](https://videomd.github.io/videomd/zh/)**：给 AI 读。分层存放，AI 只读问题需要的部分，更省 token。
 
 还可以配一个能看视频的模型（Gemini、豆包都行），把接口地址和密钥给 agent 就好。配上之后实拍、AI、3D 分得更准，每个镜头还会反推出提示词。不配也能用，agent 自己能看图的话，会补看没把握的镜头。
+
+## 更新记录
+
+- **2026-11-19**：魔术视频自动找出每个魔术的揭秘时刻，逐帧图解加慢放；用户要高光时，也能抓出剧情反转、高潮、穿帮。
+- **2026-11-17**：优化了时间卡点。
+- **2026-11-15**：复刻方案按你选的模型规划；报告分成「拆解」和「复刻」两部分。
+- **2026-11-11**：拆解标准包 VIDEO.md；报告重写；音效单独分离。
 
 ## 能拆哪些视频
 
@@ -75,6 +75,8 @@ rea-video --help
 - 剪辑：在哪切、节奏多快、有没有卡节拍
 - 声音：真人还是 AI 配音，配乐是 AI 做的还是曲库的、多少 BPM，音效落在哪一下
 - 要你自己准备的素材：录屏、截图、产品图
+
+魔术视频还会找出每个魔术的揭秘时刻：东西是什么时候、怎么变过去的，逐帧放大排出来，再剪一段慢放。你说要高光的话，剧情反转、高潮、穿帮这些时刻也能单独抓出来。
 
 ## 案例
 
@@ -116,12 +118,6 @@ AI 人物对话 + 代码界面 + 8 秒真实录屏。5 个对话镜头被界面�
 全部实拍：头顶俯拍支架、一块地毯一个机位，无口播，同期声 + 曲库 BGM。平台转码后，工具把 35% 判成了 AI，agent 看图复核后回到 97% 实拍。<br>
 <a href="../docs/cases/videos/unboxing.mp4">视频</a> · <a href="../docs/cases/unboxing/report.md">报告</a>
 </td>
-<td width="50%" valign="top">
-<a href="../docs/cases.md#7-ai-与真人混合用自己的出镜视频生成带货片"><img src="../docs/cases/ai_daihuo/thumb.jpg"></a><br>
-<b>AI 与真人混合</b> · 58 秒 · 21 镜<br>
-实拍 75%（口播 + 拍手机屏幕演示）+ AI 25%：作者拿自己的出镜视频和两张商品图，在即梦里生成「真人带货」片段。靠即梦水印和礼盒乱码认出 AI 段。<br>
-<a href="../docs/cases/videos/ai_daihuo.mp4">视频</a> · <a href="../docs/cases/ai_daihuo/report.md">报告</a>
-</td>
 </tr>
 </table>
 
@@ -155,6 +151,23 @@ rea-video 拆完，交给 [capsule-cinema](https://github.com/JuneYaooo/capsule-
 
 高清对比视频的声音用原片。原片和 OiiOii 版取自公众号文章，仅用于对比展示。
 
+也可以用 [ChatCut](https://chatcut.io/r/github-e4rd) 来复刻：不用自己配模型，生成的镜头直接进时间线，可以接着剪。<sub>赞助商</sub>
+
+## 赞助商
+
+rea-video 免费开源，赞助商的支持让它能持续维护。
+
+<table><tr>
+<td align="center" width="200"><a href="https://chatcut.io/r/github-e4rd"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/brand/chatcut-logo-light.svg">
+  <img src="../docs/brand/chatcut-logo-dark.svg" height="32" alt="ChatCut">
+</picture></a></td>
+<td><b><a href="https://chatcut.io/r/github-e4rd">ChatCut</a></b> 是在 Claude Code 和 Codex 里用的 AI 视频剪辑工具，能生成镜头、上时间线、加字幕配乐并导出成片。<br>
+<a href="https://chatcut.io/r/github-e4rd">免费试用 ChatCut</a></td>
+</tr></table>
+
+<sub>赞助内容 · <a href="https://reavideo.ai/zh/contact/">成为赞助商</a></sub>
+
 ## 准不准
 
 按镜头时长算的「制作方式」准确率：
@@ -175,7 +188,7 @@ rea-video 拆完，交给 [capsule-cinema](https://github.com/JuneYaooo/capsule-
 
 ## 怎么判断的
 
-![rea-video 流程](../docs/rea-flow.svg)
+![rea-video 流程](../docs/flow/rea-flow.svg)
 
 1. 切镜头：把视频按镜头切开，声音拆成人声、配乐、音效。
 2. 取证据：测画面（帧率规律、噪点、是不是整张图在推拉、文件里有没有 AIGC 标识）；看图（手指、文字、物理细节对不对）；听声音（BPM、调性、是唱还是说）。
@@ -211,6 +224,22 @@ rea-video 不直接出片。它先逐个镜头判断是拍的、AI 生成的还�
 
 可以做「换元素复刻」：用 [capsule-cinema](https://github.com/JuneYaooo/capsule-cinema) 的复刻配方，原片的运镜、动作、节奏和声音不变，把人物、产品、服装、场景换掉，整条自动生成并拼回原时间线（见上面的「复刻效果」）。
 想按原样重做：AI 镜头可以自动生成；实拍镜头要你按拍摄方案去拍；代码镜头要 agent 写 Remotion 工程。详见 [docs/replicate.md](../docs/replicate.md)。
+
+</details>
+
+<details>
+<summary>能拆多集剧情的短剧吗？</summary>
+
+rea-video 只针对单个视频。多集剧情的短剧类拆解，可以参考 [rea-toon](https://github.com/JuneYaooo/rea-toon)。
+
+</details>
+
+<details>
+<summary>VIDEO.md 是什么？rea-video 为什么要生成它？</summary>
+
+每个技能有一个 `SKILL.md`，每条视频也有一个 `VIDEO.md`。它是一个开放的视频拆解格式，目的是让模型只读问题需要的那部分。一条视频的完整拆解动辄几十万 token；VIDEO.md 把它分成几层：几百 token 的卡片、概览和地图、一行一个镜头的时间线，再到一镜一个文件。每个文件都写明自己有多大，画面里看得到的和工具推断的分开写。
+
+rea-video 每次拆解都会在输出目录里写一个（`out/ref/VIDEO.md`），它的 agent skill 读的就是这个，而不是原始数据。别的 agent 和工具不用了解 rea-video 也能读：`pip install videomd`，然后 `videomd check out/ref`。规范和指南见 [videomd.github.io/videomd/zh](https://videomd.github.io/videomd/zh/)。
 
 </details>
 

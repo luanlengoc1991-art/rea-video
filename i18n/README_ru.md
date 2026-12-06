@@ -9,11 +9,16 @@
 
 Для каждого кадра: снят он на камеру, сгенерирован ИИ или собран кодом — и как сделать такой же.
 
-[Сайт](https://www.reavideo.ai) | [中文](README_zh.md) | [English](../README.md) | Русский | [日本語](README_ja.md) | [한국어](README_ko.md) | [Español](README_es.md) | [Português](README_pt.md) | [Français](README_fr.md) | [Deutsch](README_de.md)
+Каждый разбор записывается в формате **[VIDEO.md](https://videomd.github.io/videomd/)** — открытом формате, который агенты читают по уровням.
+
+[Сайт](https://www.reavideo.ai) | [中文](README_zh.md) | [English](../README.md) | Русский | [日本語](README_ja.md) | [한국어](README_ko.md) | [Español](README_es.md) | [Português](README_pt.md) | [Français](README_fr.md) | [Deutsch](README_de.md) | [Tiếng Việt](README_vi.md) | [বাংলা](README_bn.md) | [Türkçe](README_tr.md)
+
+**⚠️ Notice: rea-video is an open-source project. I have not launched and will not launch any cryptocurrency token. Any token using this project’s name is not affiliated with me, and I do not endorse it or accept fees from it. Please be cautious of scams.**
 
 [![Stars](https://img.shields.io/github/stars/JuneYaooo/rea-video?style=flat)](https://github.com/JuneYaooo/rea-video/stargazers)
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.10-blue)
 ![Agent](https://img.shields.io/badge/runs%20in-Claude%20Code%20%7C%20Codex-8A2BE2)
+[![Output: VIDEO.md](https://img.shields.io/badge/output-VIDEO.md-3d4fd6)](https://videomd.github.io/videomd/)
 
 <a href="https://trendshift.io/repositories/334878" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/334878/daily" alt="JuneYaooo/rea-video | Trendshift" width="250" height="55"></a>
 
@@ -37,22 +42,10 @@ rea-video рассчитан на работу через ИИ-агента. В 
 
 Агент сам поставит CLI, разберётся, как с ним работать, и всё прогонит. Понадобятся ffmpeg и Python 3.10+.
 
-<details><summary>Установка вручную</summary>
+Разбор полностью обновлён. Каждый разбор даёт два результата:
 
-```bash
-brew install ffmpeg            # sudo apt install ffmpeg
-git clone https://github.com/JuneYaooo/rea-video && cd rea-video
-bash scripts/install_skill.sh  # ставит CLI (pip, иначе pipx / локальный .venv) и подключает skill → ~/.claude, ~/.codex, ~/.agents
-rea-video --help
-```
-
-</details>
-
-На выходе:
-
-- сводка в одну строку, например: «41% ИИ-видео + 59% интерфейса на коде, 8 с настоящей записи экрана, библиотечная музыка, 122 BPM»
-- план ремейка: что снять, что сгенерировать, что написать кодом
-- подробный `report.html`: кадры по каждому плану, доказательства, промпты, заметки по камере и свету, разбор звука
+- **Отчёт** (`report.html` / PDF) — для вас: читать удобнее, структура понятнее, чтобы легче учиться и разбираться, как сделано видео и как его переснять.
+- **[VIDEO.md](https://videomd.github.io/videomd/)** — для вашего ИИ: разложен по уровням, поэтому ИИ читает только то, что нужно для вопроса, и тратит меньше токенов.
 
 Если подключить модель, которая понимает видео (подойдут Gemini или Doubao — просто дайте агенту endpoint и ключ), rea-video точнее отличает живую съёмку от ИИ и 3D и пишет восстановленный промпт для каждого кадра. Без модели тоже всё работает: если агент умеет смотреть картинки, спорные кадры он проверит сам.
 
@@ -118,12 +111,6 @@ rea-video --help
 Всё снято вживую: телефон на штативе сверху, один коврик, одна точка съёмки, без закадрового голоса — только звук комнаты и библиотечная фоновая музыка. Из-за перекодирования на платформе офлайн-инструмент принял 35% видео за ИИ; после проверки агентом доля живой съёмки — 97%.<br>
 <a href="../docs/cases/videos/unboxing.mp4">Видео</a> · <a href="../docs/cases/unboxing/report_en.md">Отчёт</a>
 </td>
-<td width="50%" valign="top">
-<a href="../docs/cases.md#7-ai-与真人混合用自己的出镜视频生成带货片"><img src="../docs/cases/ai_daihuo/thumb.jpg"></a><br>
-<b>Гибрид: ИИ и живой человек</b> · 58 с · 21 кадр<br>
-75% — живая съёмка («говорящая голова» + съёмка экрана телефона), 25% — ИИ: автор загрузила в Jimeng свой ролик, где она в кадре, и два фото товара и сгенерировала «живой» фрагмент с товаром. ИИ-часть выдали водяной знак Jimeng и кривой текст на подарочной коробке.<br>
-<a href="../docs/cases/videos/ai_daihuo.mp4">Видео</a> · <a href="../docs/cases/ai_daihuo/report_en.md">Отчёт</a>
-</td>
 </tr>
 </table>
 
@@ -157,6 +144,23 @@ rea-video --help
 
 В HD-видео для сравнения звук оригинальный. Оригиналы и версии OiiOii взяты из статей и показаны только для сравнения.
 
+Ремейк можно сделать и в [ChatCut](https://chatcut.io/r/github-e4rd) — облачном ИИ-видеоредакторе: модель настраивать не нужно, а сгенерированные кадры сразу попадают на таймлайн, где их можно дальше монтировать. <sub>Спонсор</sub>
+
+## Спонсоры
+
+rea-video бесплатный и открытый. Спонсоры помогают его поддерживать.
+
+<table><tr>
+<td align="center" width="200"><a href="https://chatcut.io/r/github-e4rd"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/brand/chatcut-logo-light.svg">
+  <img src="../docs/brand/chatcut-logo-dark.svg" height="32" alt="ChatCut">
+</picture></a></td>
+<td><b><a href="https://chatcut.io/r/github-e4rd">ChatCut</a></b> — ИИ-видеоредактор для Claude Code и Codex: генерирует кадры, собирает их на таймлайне и экспортирует готовое видео.<br>
+<a href="https://chatcut.io/r/github-e4rd">Попробовать ChatCut бесплатно</a></td>
+</tr></table>
+
+<sub>Реклама · <a href="https://reavideo.ai/en/contact/">Стать спонсором</a></sub>
+
 ## Точность
 
 Насколько точно определяется, как сделан кадр (с весом по длительности кадров):
@@ -175,7 +179,7 @@ rea-video --help
 
 ## Как это устроено
 
-![Конвейер rea-video](../docs/rea-flow_ru.svg)
+![Конвейер rea-video](../docs/flow/rea-flow_ru.svg)
 
 1. Нарезка: видео делится на кадры, звук — на голос, музыку и эффекты.
 2. Сбор доказательств: замеры по кадрам (частота смены кадров, шум сенсора, двигается ли вся картинка как одна плоскость, метки AIGC в метаданных); анализ изображения (руки, текст, физика); анализ звука (BPM, тональность, пение или речь).
@@ -210,6 +214,22 @@ rea-video видео не рендерит. Он для каждого кадр�
 <summary>Может ли он сам переснять всё видео?</summary>
 
 Частично. Если установлен [capsule-cinema](https://github.com/JuneYaooo/capsule-cinema), ИИ-кадры генерируются и сами встают обратно на исходный таймлайн. Живые кадры вы снимаете по плану съёмки, а кадры на коде агент пишет как проект Remotion. Подробнее — в [docs/replicate.md](../docs/replicate.md).
+
+</details>
+
+<details>
+<summary>Можно ли разобрать короткий сериал из нескольких серий?</summary>
+
+rea-video работает только с одним видео за раз. Для коротких сериалов, где сюжет идёт через несколько серий, смотрите [rea-toon](https://github.com/JuneYaooo/rea-toon).
+
+</details>
+
+<details>
+<summary>Что такое VIDEO.md и зачем rea-video его создаёт?</summary>
+
+У каждого скилла есть `SKILL.md`, у каждого видео — `VIDEO.md`. Это открытый формат разбора видео, сделанный так, чтобы модель читала только то, что нужно для вопроса. Полный разбор занимает сотни тысяч токенов; VIDEO.md раскладывает его по уровням: карточка на несколько сотен токенов, обзор с картой файлов, таймлайн по строке на план и по файлу на каждый план. Каждый файл указывает свой размер, а то, что видно в кадре, записано отдельно от выводов инструментов.
+
+rea-video пишет его в каждую папку с результатами (`out/ref/VIDEO.md`), и его скилл для агента читает именно его, а не сырые данные. Другие агенты и инструменты могут читать его, ничего не зная о rea-video: `pip install videomd`, затем `videomd check out/ref`. Спецификация и руководства — на [videomd.github.io/videomd](https://videomd.github.io/videomd/).
 
 </details>
 

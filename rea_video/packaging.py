@@ -21,9 +21,11 @@ Everything here is deterministic and best effort: styles and animations are meas
 or the agent's look at the frames still settles fine typography (font family) and odd cases."""
 from __future__ import annotations
 
+from .readings import shot_overlay_text
 from .i18n import LangDict, T, join
 
 import re
+import subprocess
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -177,6 +179,27 @@ def text_style(frame: np.ndarray, box: tuple[int, int, int, int], rendered: bool
     sp = {c: spread(c) for c in top}
     wide = [c for c in top if sp[c] >= 0.5 * max(sp.values())] or top
     fill = min(wide, key=lambda c: (round(bg_contact(c), 1), -sp[c])) if bg_mask.any() else max(wide, key=lambda c: sp[c])
+    if rendered:
+        # small text on a rendered picture: with one- or two-pixel strokes no colour has solid strokes, and the ground
+        # seen inside the glyphs or a dark drop shadow is as enclosed as the letters. Letters never share the ground's
+        # colour, so when the pick does (or the strokes are that thin), the letters are the colour that stands out
+        # most from the ground around the line.
+        # the ground right behind the letters: inside the line's box, not enclosed by a glyph (a text box or panel
+        # behind the line counts, the page around it does not)
+        behind = lab3[inner & (enc_mask == -1)]
+        ground_lab = np.median(behind if len(behind) >= 20 else ring_px, axis=0)
+        far = lambda c: abs(float(centers[c][0] - ground_lab[0])) + 0.5 * float(np.linalg.norm(centers[c][1:] - ground_lab[1:]))  # noqa: E731
+        # a much brighter (or darker) enclosed colour beside a pick close to the ground: the pick is a drop shadow
+        louder = any(far(c) >= max(60, 3 * far(fill)) and enclosed[c] >= 0.3 * enclosed[fill] for c in range(k))
+        if max(sp.values()) < 0.2 or far(fill) < 25 or louder:
+            lit = [c for c in range(k) if enclosed[c] >= 0.05 * enclosed.max()]
+            best = max(far(c) for c in lit)
+            if best > 30:
+                cands = [c for c in lit if far(c) >= 0.7 * best]
+                most = max(enclosed[c] for c in cands)
+                # of the colours that make up most of the letters, the one furthest from the ground (not an
+                # anti-aliased blend between the two)
+                fill = max((c for c in cands if enclosed[c] >= 0.5 * most), key=far)
     bgr_of = lambda c: cv2.cvtColor(np.uint8([[centers[c]]]), cv2.COLOR_LAB2BGR)[0, 0]  # noqa: E731
     out: dict = {"fill": _hex(bgr_of(fill)), "fill_name": color_name(bgr_of(fill))}
     fm = (enc_mask == fill)
@@ -414,7 +437,7 @@ def _blocks(items: list[dict]) -> list[dict]:
         y1 = max(l["bbox"][1] + l["bbox"][3] for l in ls)
         out.append({"t": ls[0]["t"], "text": "/".join(l["text"] for l in ls), "conf": float(np.mean([l["conf"] for l in ls])),
                     "bbox": [x0, y0, x1 - x0, y1 - y0], "line_h": float(np.median([l["bbox"][3] for l in ls])),
-                    "n_lines": len(ls), "angle": float(np.median([l["angle"] for l in ls])),
+                    "n_lines": len(ls), "lines": [l["text"] for l in ls], "angle": float(np.median([l["angle"] for l in ls])),
                     "styles": [l["style"] for l in ls if l.get("style")]})
     return out
 
@@ -545,7 +568,9 @@ def build_cues(items: list[dict], step: float) -> list[dict]:
             "bbox": [round(float(v), 4) for v in (x0, y0, x1 - x0, y1 - y0)],
             "bbox_median": [round(float(v), 4) for v in np.median(boxes, axis=0)],
             "line_h": round(float(np.median([o["line_h"] for o in obs])), 4),
-            "n_lines": int(max(o["n_lines"] for o in obs)), "angle": round(float(np.median([o["angle"] for o in obs])), 1),
+            "n_lines": int(max(o["n_lines"] for o in obs)),
+            "lines": next((o["lines"] for o in obs if o["text"] == c["text"]), c["text"].split("/")),
+            "angle": round(float(np.median([o["angle"] for o in obs])), 1),
             "drift": round(float(np.ptp(centers, axis=0).max()), 4) if len(obs) > 1 else 0.0,
             "samples": len(obs), "reveal": bool(c.get("reveal")),
             "style_obs": styles, "first_style_multicolor": bool(obs[0]["styles"] and any(s.get("multicolor") for s in obs[0]["styles"])),
@@ -637,6 +662,14 @@ def _block_lines(c: dict, cues: list[dict]) -> int:
     return n
 
 
+def _crowd(c: dict, cues: list[dict]) -> int:
+    """Other lines of about the same size on screen anywhere in the frame halfway through this one. A caption is
+    read one line at a time (two with a translation under it); a screen or page filmed or recorded in the picture
+    shows many lines of its size at once."""
+    t = (c["t0"] + c["t1"]) / 2
+    return sum(1 for o in cues if o is not c and o["t0"] <= t < o["t1"] and 0.7 <= o["line_h"] / max(c["line_h"], 1e-6) <= 1.4)
+
+
 def _aligned(lane: list[dict]) -> bool:
     """Lines of one subtitle track share a horizontal anchor: centred, left- or right-aligned. Words of a page
     (a menu, a file list, a button) that happen to sit at the same height are scattered across it."""
@@ -663,17 +696,28 @@ def classify_cues(cues: list[dict], duration: float) -> None:
                 break
         else:
             lanes.append([c])
+    crowded: dict[int, list[dict]] = {}
     for lane in lanes:
         changing = len({_norm(c["text"]) for c in lane})
         med = float(np.median([c["t1"] - c["t0"] for c in lane]))
         h = float(np.median([c["line_h"] for c in lane]))
+        # a caption burned into the subtitle band, with no outline or box of its own, is set a little larger than
+        # free-standing text: douyin lyrics come out at 7.1-7.2% of the frame height, which the 7% ceiling read as
+        # a label, so the whole subtitle track came out empty. Above the band, and on anything drawn with an
+        # outline or a box, the 7% ceiling stays.
+        band_cy = float(np.median([c["bbox"][1] + c["bbox"][3] / 2 for c in lane]))
+        # a caption is a line read across: a narrow vertical strip at the edge (a "results may vary" disclaimer) is not
+        wide = float(np.median([c["bbox"][2] for c in lane])) > float(np.median([c["bbox"][3] for c in lane]))
+        in_band = band_cy > 0.78 and wide and not any((c.get("style") or {}).get("stroke") or (c.get("style") or {}).get("box")
+                                            for c in lane)
+        h_max = 0.10 if in_band else 0.07
         tilted = float(np.median([abs(c["angle"]) for c in lane])) >= 4
         # readable lines (kinetic typography flashing words for a fraction of a second is not a subtitle track)
         # a lane of changing numbers is a counter / chart value drawn by the picture, not a subtitle track
         counter = changing >= 2 and all(_NUMERIC.fullmatch(_norm(c["text"])) for c in lane)
         # SHOT 01 → SHOT 02 → …, 第 1 步 → 第 2 步: the same words with a running number are a label, not lines read out
         numbered = changing >= 2 and len({_numbers(c["text"])[0] for c in lane}) == 1 and all(_numbers(c["text"])[1] for c in lane)
-        is_sub = ((changing >= 3 or (changing >= 2 and duration < 15)) and 0.7 <= med <= 7.0 and h < 0.07 and not tilted
+        is_sub = ((changing >= 3 or (changing >= 2 and duration < 15)) and 0.7 <= med <= 7.0 and h < h_max and not tilted
                   and not counter and not numbered)
         # words of a page / document in the picture (a screenshot, a recorded screen) can line up at one height and
         # change like a subtitle track. Each of them is one line among others of the same size on screen with it:
@@ -686,25 +730,50 @@ def classify_cues(cues: list[dict], duration: float) -> None:
                 page = {id(c) for c in lane}
             elif not _aligned(lane):
                 page = {id(c) for c in lane if block[id(c)] >= 2}
+            # a screen filmed or recorded in the picture: its lines sit next to others of their size and share the
+            # frame with many more, where a caption stands alone. Settled below, once the caption track is known
+            if (len(page) < len(lane) and float(np.median(list(block.values()))) >= 2
+                    and float(np.median([_crowd(c, cues) for c in lane])) >= 4):
+                crowded[id(lane)] = lane
         for c in lane:
             c["_counter"] = counter
             c["lane"] = lanes.index(lane)
             c["_page"] = id(c) in page
             c["_sub_lane"] = is_sub and not c["_page"]
             c["_lane_texts"] = changing
+    # such a screen can sit right where the captions run and take a caption into its lane: a line at the place and
+    # size of the caption track (the subtitle lane with the most lines) is still a caption
+    track = max((ln for ln in lanes if id(ln) not in crowded and any(c["_sub_lane"] for c in ln)), key=len, default=[])
+    tcy = float(np.median([c["bbox"][1] + c["bbox"][3] / 2 for c in track])) if track else 0.0
+    th = float(np.median([c["line_h"] for c in track])) if track else 0.0
+    for lane in crowded.values():
+        for c in lane:
+            if not (track and abs(c["bbox"][1] + c["bbox"][3] / 2 - tcy) < max(0.03, 1.2 * th)
+                    and abs(c["line_h"] - th) < 0.35 * th):
+                c["_page"], c["_sub_lane"] = True, False
     for c in cues:
         st = c.get("style") or {}
         score, why = _decor_score(c)
         cy = c["bbox"][1] + c["bbox"][3] / 2
         dur = c["t1"] - c["t0"]
         moving = c["drift"] > 0.04 and c["samples"] >= 2
+        # one band carries the captions. Two caption lanes can run together only when one sits directly under the
+        # other (a Chinese line with the English under it); further apart they are two places in the frame, and only
+        # the line read across can be the caption -- a one- or two-character word drawn elsewhere ("中" popping over
+        # the caption for 0.8 s) is a graphic on the picture, not a line of dialogue.
+        side = _caption_beside(c, cues) if c.get("_sub_lane") else None
         if moving and not (st.get("stroke") or st.get("box")):
             kind = "scene"
             why = [T("跟着画面移动、没有描边或底框", "moves with the picture, no outline or box")]
         elif c.get("_page"):
             kind = "scene"
-            why = [T("画面里页面/文档的字：和同字号的几行字同时出现、挨在一起",
-                     "text of a page / document in the picture: one line in a block of same-size lines on screen together")]
+            why = [T("画面里页面/屏幕上的字：和好几行同字号的字同时出现",
+                     "text of a page / screen in the picture: one line among several same-size lines on screen together")]
+        elif side is not None:
+            kind = "label"
+            why = [T("同一时刻画面别处还有一句更长的字幕：这一条只有一两个字，是画在画面上的字，不是台词",
+                     "a longer caption is on screen at the same time, elsewhere in the frame: a one- or two-character "
+                     "text there is a graphic on the picture, not a line")]
         elif c.get("_sub_lane") and not (score >= 3 and c["line_h"] >= 0.05):
             kind = "subtitle"
         elif cy < 0.3 and (dur >= 0.5 * duration or dur >= 8) and not moving and c.get("_lane_texts", 1) == 1:
@@ -722,9 +791,30 @@ def classify_cues(cues: list[dict], duration: float) -> None:
         if moving and kind != "scene":
             c["follows"] = True  # tracked to an object in the picture (label with a leader / tag)
         c["band"] = _band(cy)
+    for c in cues:  # kept until every cue is classified: a caption is compared with the ones it shares the frame with
         c.pop("_sub_lane", None)
         c.pop("_page", None)
         c.pop("_lane_texts", None)
+
+
+def _caption_beside(c: dict, cues: list[dict], stack: float = 2.5) -> dict | None:
+    """Another caption on screen at the same time, further than a stacked second line away, holding more text than
+    this one. Two caption lanes that sit apart are two places in the frame, so the longer line is the caption."""
+    cy, h = c["bbox"][1] + c["bbox"][3] / 2, c["line_h"]
+    mine = len("".join(str(c.get("text") or "").split()))
+    if cy > 0.78:  # the subtitle band is where captions are read: a short reply there ("嗯") is still a line
+        return None
+    for o in cues:
+        if o is c or not o.get("_sub_lane", True):
+            continue
+        ocy, oh = o["bbox"][1] + o["bbox"][3] / 2, o["line_h"]
+        if min(o["t1"], c["t1"]) - max(o["t0"], c["t0"]) < 0.15:  # not on screen together
+            continue
+        if abs(ocy - cy) <= stack * max(h, oh):  # stacked: a second line of the same caption (bilingual)
+            continue
+        if len("".join(str(o.get("text") or "").split())) > max(mine, 2) and mine <= 2:
+            return o
+    return None
 
 
 # ----------------------------------------------------------------------------- dense pass
@@ -1217,7 +1307,7 @@ def visual_events(cues: list[dict], stickers: list[dict], cuts: list[float]) -> 
     for c in cues:
         if c["kind"] == "scene":
             continue
-        what = T("{k}「{t}」出现", "{k} \"{t}\" appears", k=c['kind_zh'], t=c['text'].replace('/', ' ')[:16])
+        what = T("{k}「{t}」出现", "{k} \"{t}\" appears", k=c['kind_zh'], t=" ".join(cue_rows(c))[:16])
         ev.append({"t": c["t0"], "type": f"{c['kind']}_in", "what": what, "ref": c["id"]})
         if c.get("mid_motion"):
             ev.append({"t": None, "type": "mid", "ref": c["id"]})
@@ -1426,7 +1516,7 @@ def anchor_text(a: dict) -> str:
 
 def layer_name(e: dict) -> str:
     if e.get("text"):
-        return T("{k}「{t}」", "{k} \"{t}\"", k=e.get("kind_zh", ""), t=e["text"].replace("/", " ")[:14])
+        return T("{k}「{t}」", "{k} \"{t}\"", k=e.get("kind_zh", ""), t=" ".join(cue_rows(e))[:14])
     return str(e.get("what") or e.get("kind_zh") or T("贴纸", "sticker"))[:24]
 
 
@@ -1452,6 +1542,8 @@ def analyze(path: str | Path, info: VideoInfo, cuts: list[float], out_dir: Path 
         next_first = min([o["_first"] for o in same if o["_first"] > c["_first"]], default=None)
         refine_cue(c, step, dstep, prev_last, next_first)
     for c in cues:
+        if info.duration > 0:  # the last sighting's frame interval can run past the file: a cue ends with the video
+            c["t1"] = max(c["t0"], min(c["t1"], info.duration))
         c.pop("_dense", None)
         c.pop("_last", None)
         c.pop("_first", None)
@@ -1520,15 +1612,112 @@ def _ts(t: float, sep: str = ",") -> str:
     return f"{h:02d}:{m:02d}:{s:02d}{sep}{ms:03d}"
 
 
+def cue_rows(c: dict) -> list[str]:
+    """The lines of a cue as OCR read them, so a "/" inside a line (24/7, 2026/11/23, km/h) stays part of it."""
+    return c.get("lines") or c["text"].split("/")
+
+
 def to_srt(cues: list[dict], kinds=("subtitle",)) -> str:
     rows = [c for c in sorted(cues, key=lambda c: c["t0"]) if c["kind"] in kinds]
-    return "\n".join(f"{i}\n{_ts(c['t0'])} --> {_ts(c['t1'])}\n{c['text'].replace('/', chr(10))}\n" for i, c in enumerate(rows, 1))
+    return "\n".join(f"{i}\n{_ts(c['t0'])} --> {_ts(c['t1'])}\n{chr(10).join(cue_rows(c))}\n" for i, c in enumerate(rows, 1))
 
 
 def _ass_color(hexrgb: str | None, default: str) -> str:
     h = (hexrgb or default).lstrip("#")
     r, g, b = h[0:2], h[2:4], h[4:6]
     return f"&H00{b}{g}{r}".upper()
+
+
+FITTED = "; Fontsize fitted to the installed fonts"
+
+
+def fit_ass_sizes(path: Path) -> float | None:
+    """Rescale the Fontsize of every style so the letters come out as tall as measured. to_ass writes the measured
+    letter height, but libass sizes text by the font's whole line (ascent + descent), so letters render smaller by
+    an amount that depends on which fonts are installed. One probe line is rendered with ffmpeg to find out. Returns
+    the factor applied, or None when ffmpeg cannot render ASS (or the file was fitted already)."""
+    path = Path(path)
+    text = path.read_text(encoding="utf-8")
+    if FITTED in text:
+        return None
+    font = next((ln.split(",")[1] for ln in text.splitlines() if ln.startswith("Style: ")), "Sans")
+    probe = ("[Script Info]\nScriptType: v4.00+\nPlayResX: 400\nPlayResY: 200\n\n[V4+ Styles]\n"
+             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, "
+             "StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+             f"Style: p,{font},100,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n\n[Events]\n"
+             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+             "Dialogue: 0,0:00:00.00,0:00:01.00,p,,0,0,0,,{\\pos(200,100)}国国\n")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        (Path(td) / "p.ass").write_text(probe, encoding="utf-8")
+        r = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=400x200:d=0.1", "-vf", "ass=p.ass",
+                            "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"], cwd=td, capture_output=True)
+    if r.returncode != 0 or len(r.stdout) != 400 * 200:
+        return None
+    ys = np.nonzero(np.frombuffer(r.stdout, np.uint8).reshape(200, 400) > 100)[0]
+    if len(ys) < 10:
+        return None
+    k = 100.0 / float(ys.max() - ys.min() + 1)
+    if 0.95 <= k <= 1.05:
+        k = 1.0
+    out = []
+    for ln in text.splitlines():
+        if ln.startswith("Style: "):
+            f = ln.split(",")
+            f[2] = str(max(8, int(round(float(f[2]) * k))))
+            ln = ",".join(f)
+        out.append(ln)
+    out.insert(1, FITTED)
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    return round(k, 3)
+
+
+def _box_overlap(a: list, b: list, of: str = "smaller") -> float:
+    """Intersection of two (x, y, w, h) boxes over the smaller one (or the larger: both boxes cover the same place)."""
+    ix = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    iy = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    area = (min if of == "smaller" else max)(a[2] * a[3], b[2] * b[3])
+    return ix * iy / area if ix > 0 and iy > 0 and area > 0 else 0.0
+
+
+def _within(a: dict, b: dict) -> bool:
+    """Every line of a's text is also in b's (OCR reads one block of text as a whole and again line by line)."""
+    lines = [_norm(r) for r in cue_rows(a) if _norm(r)]
+    whole = _norm(b["text"])
+    theirs = [_norm(r) for r in cue_rows(b) if _norm(r)]
+    return bool(lines) and all(ln in whole or any(SequenceMatcher(None, ln, x).ratio() >= 0.8 for x in theirs) for ln in lines)
+
+
+def settle_cues(cues: list[dict], min_s: float = 0.15) -> list[dict]:
+    """Text layers ready to draw: one layer per piece of text on screen at a time. OCR reads a block of lines as a
+    whole and again line by line, and a line handing over to the next one in the same place overlaps it for a frame
+    or two; drawn as read, both show up on top of each other. A read whose lines all sit in a fuller read at the same
+    place gives way to it for as long as that one is on screen; of two different texts in the same place, the earlier
+    one ends where the later one starts (only when the two boxes cover the same place: a block read as one tall box
+    must not cut short the single lines beside it)."""
+    def size(c: dict) -> tuple:
+        return (len([r for r in cue_rows(c) if _norm(r)]), len(_norm(c["text"])), c["t1"] - c["t0"])
+
+    order = {id(c): i for i, c in enumerate(cues)}
+    kept: list[dict] = []
+    for c in sorted(cues, key=size, reverse=True):
+        spans = [(c["t0"], c["t1"])]
+        for k in kept:
+            if _box_overlap(c["bbox"], k["bbox"]) < 0.3 or not _within(c, k):
+                continue
+            spans = [p for a, z in spans for p in ((a, min(z, k["t0"])), (max(a, k["t1"]), z)) if p[1] > p[0]]
+        for a, z in spans:
+            if z - a >= min_s:
+                kept.append({**c, "t0": a, "t1": z, "_i": order[id(c)], **({"anim_in": None} if a > c["t0"] + 1e-3 else {}),
+                             **({"anim_out": None} if z < c["t1"] - 1e-3 else {})})
+    kept.sort(key=lambda c: (c["t0"], c.pop("_i")))  # same start: keep the order they came in
+    for i, c in enumerate(kept):
+        for d in kept[i + 1:]:
+            if d["t0"] >= c["t1"]:
+                break
+            if d["t0"] > c["t0"] + min_s and _box_overlap(c["bbox"], d["bbox"], "larger") >= 0.5:
+                c["t1"], c["anim_out"] = d["t0"], None
+    return [c for c in kept if c["t1"] - c["t0"] >= min_s]
 
 
 def to_ass(cues: list[dict], width: int, height: int) -> str:
@@ -1539,12 +1728,10 @@ def to_ass(cues: list[dict], width: int, height: int) -> str:
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, "
             "StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding"]
     styles, events = {}, []
-    for c in sorted(cues, key=lambda c: c["t0"]):
-        if c["kind"] == "scene":
-            continue
+    for c in settle_cues([c for c in cues if c["kind"] != "scene" and c.get("bbox")]):
         st = c.get("style") or {}
         x, y, w, h = c["bbox"]
-        rows = c["text"].split("/")
+        rows = cue_rows(c)
         # a narrow tall box is a vertical column of characters; otherwise the text must fit the measured box width
         vertical = len(rows) == 1 and len(_norm(rows[0])) > 1 and h * height > 2 * w * width
         size = c["line_h"] * height * 0.95
@@ -1567,8 +1754,8 @@ def to_ass(cues: list[dict], width: int, height: int) -> str:
         elif ak == "fade" or (c.get("anim_out") or {}).get("kind") == "fade_out":
             tags += "\\fad(200,200)"
         # OCR text is literal: "{...}" would be read as override tags and "\\" as an escape
-        text = c["text"].replace("\\", "＼").replace("{", "｛").replace("}", "｝")
-        text = "\\N".join(text) if vertical else text.replace("/", "\\N")
+        text = "\n".join(rows).replace("\r\n", "\n").replace("\r", "\n").replace("\\", "＼").replace("{", "｛").replace("}", "｝")
+        text = "\\N".join(text.replace("\n", "")) if vertical else text.replace("\n", "\\N")
         events.append(f"Dialogue: {0 if c['kind'] == 'subtitle' else 1},{_ts(c['t0'], '.')[1:-1]},{_ts(c['t1'], '.')[1:-1]},{name},,0,0,0,,{{{tags}}}{text}")
     return "\n".join(head + list(styles.values()) + ["", "[Events]",
                      "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"] + events) + "\n"
@@ -1608,7 +1795,7 @@ def restyle_rendered(pack: dict, shots: list[dict], video: str | Path, frame_h: 
 
 
 def summary_lines(pack: dict, sfx_align: dict | None = None) -> list[str]:
-    cues = pack.get("text_cues", [])
+    cues = [c for c in pack.get("text_cues", []) if not c.get("part_of_picture")]  # words filmed in the scene are not packaging
     L = []
     subs = [c for c in cues if c["kind"] == "subtitle"]
     if subs:
@@ -1628,7 +1815,7 @@ def summary_lines(pack: dict, sfx_align: dict | None = None) -> list[str]:
     for kind in ("huazi", "title", "label", "counter"):
         cs = [c for c in cues if c["kind"] == kind]
         if cs:
-            names = join(T("「{t}」", "\"{t}\"", t=c['text'].replace('/', ' ')[:14]) for c in cs[:6]) + (T("等", " …") if len(cs) > 6 else "")
+            names = join(T("「{t}」", "\"{t}\"", t=" ".join(cue_rows(c))[:14]) for c in cs[:6]) + (T("等", " …") if len(cs) > 6 else "")
             extra = ""
             if kind == "huazi":
                 extra = T("（{d}）", " ({d})", d=join(dict.fromkeys(w for c in cs for w in c.get("decor", []))))
@@ -1704,10 +1891,19 @@ def clean_region(stickers: list[dict], t0: float, t1: float, min_area: float = 0
 
 def shot_layers(pack: dict, rec: dict, label: str) -> list[dict]:
     """花字 / sticker layers on one shot. Marks stickers on content bases that are probably part of the picture."""
+    from .classify import _same_words
+
     t0, t1 = rec["start"], rec["end"]
+    said = shot_overlay_text(rec)
     out = []
     for c in pack.get("text_cues", []):
         if c["kind"] == "huazi" and min(t1, c["t1"]) - max(t0, c["t0"]) > 0.1:
+            if c.get("part_of_picture") or (isinstance(said, list) and not any(_same_words(c["text"], o) for o in said)):
+                c["part_of_picture"] = True
+                st = rec.setdefault("base", {}).setdefault("scene_text", [])
+                if c["text"] and c["text"] not in st:
+                    st.append(c["text"])
+                continue
             out.append({"kind": "huazi", "source": "code_or_editor", "band": c.get("band"), "texts": [c["text"]], "ref": c["id"]})
     for s in pack.get("stickers", []):
         ov = min(t1, s["t1"]) - max(t0, s["t0"])
@@ -1789,7 +1985,11 @@ def apply_review(pack: dict) -> None:
                 st["what"] = a["what"]
         else:
             st["in_picture"] = True
-            st["in_picture_why"] = T("{by} 看图：画面本身的东西", "{by} looked at the frames: part of the picture itself", by=rv.get('by', 'agent'))
+            from .pipeline import reviewer_name
+
+            st["in_picture_why"] = T("{by} 看图：画面本身的东西", "{by} looked at the frames: part of the picture itself", by=reviewer_name(rv.get('by', 'agent')))
+    # the reviewer's missed stickers are this review's list: drop the ones an earlier apply added, then add the current ones
+    pack["stickers"] = [st for st in pack.get("stickers", []) if not str(st.get("id", "")).startswith("sticker_agent_")]
     ids = {st["id"] for st in pack.get("stickers", [])}
     for k, m in enumerate(rv.get("missed", []), 1):
         sid = f"sticker_agent_{k:02d}"
@@ -1807,6 +2007,8 @@ def apply_review(pack: dict) -> None:
 
 
 def finalize_pack(breakdown: dict, out: Path) -> dict | None:
+    from .classify import _same_words
+
     """After shots are labelled and the audio plan exists: SFX alignment, exports, summary lines."""
     pack = breakdown.get("packaging")
     if not pack:
@@ -1819,16 +2021,21 @@ def finalize_pack(breakdown: dict, out: Path) -> dict | None:
         c["shot"] = r["index"] if r else None
         # on a rendered / recorded picture, words are the picture's content, not a separate overlay
         c["part_of_picture"] = bool(r and labels[r["id"]] in ("code_render", "screen_capture") and c["kind"] not in ("subtitle",))
+        # an image reader listed this shot's post-production words: the rest is text filmed in the scene
+        said = shot_overlay_text(r) if r else None
+        if isinstance(said, list) and not any(_same_words(c["text"], o) for o in said):  # [] = no post words in this shot
+            c["part_of_picture"] = True
     src = breakdown.get("source") or {}
     frame_h = src.get("width") if src.get("rotation") in (90, 270) else src.get("height")
     if src.get("path"):
         restyle_rendered(pack, breakdown["shots"], src["path"], frame_h)
     stickers = [s for s in pack.get("stickers", []) if not s.get("in_picture")]
-    cues = [c for c in pack.get("text_cues", []) if c["kind"] != "scene"]
+    cues = [c for c in pack.get("text_cues", []) if c["kind"] != "scene" and not c.get("part_of_picture")]
     cuts = [r["start"] for r in breakdown["shots"][1:]]
     plan = breakdown.get("audio_plan") or {}
     sfx = plan.get("sfx_merged", [])
-    has_vlm_sfx = any(e.get("source") == "vlm" for e in sfx)
+    # heard, or looked for on the separated effects track: then a silent track means no effects, not "guess from the mix"
+    has_vlm_sfx = any(e.get("source") == "vlm" for e in sfx) or (out / "stems" / "effects.wav").is_file()
     if not has_vlm_sfx:
         known = {round(float(e.get("t", -9)), 2) for e in sfx}
         for e in pack.get("sfx_anchored", []):
@@ -1853,7 +2060,7 @@ def finalize_pack(breakdown: dict, out: Path) -> dict | None:
     if cues:
         (d / "overlays.ass").write_text(to_ass([c for c in cues if not c.get("part_of_picture")], w, h), encoding="utf-8")
         pack["files"]["ass"] = "packaging/overlays.ass"
-    timeline = {"text": [{k: c.get(k) for k in ("id", "kind", "kind_zh", "t0", "t1", "text", "bbox", "style", "style_zh", "anim_in",
+    timeline = {"text": [{k: c.get(k) for k in ("id", "kind", "kind_zh", "t0", "t1", "text", "lines", "bbox", "style", "style_zh", "anim_in",
                                                  "anim_out", "mid_motion", "follows", "part_of_picture", "anchor", "persistent")} for c in cues],
                 "stickers": stickers,
                 "sfx": [{k: e.get(k) for k in ("t", "type", "description", "source", "confidence", "on")} for e in sfx]}

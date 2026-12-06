@@ -1,4 +1,4 @@
-"""Strip the soundtrack into stems: the original mix, vocals (dry voice / singing) and the rest (BGM + SFX + ambience).
+"""Strip the soundtrack into stems: the original mix, vocals (dry voice / singing) and music.
 
 Backend: UVR MDX-Net "Inst HQ 3" (ONNX, ~67 MB, CPU via onnxruntime). The model predicts the instrumental;
 vocals = mix - instrumental. Weights come from the public UVR model repo on GitHub and are cached in
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .util import fetch, sha256_file
+from .util import fetch, model_threads, sha256_file
 
 LOG = logging.getLogger(__name__)
 SR = 44100
@@ -28,6 +28,11 @@ GEN = CHUNK - 2 * TRIM
 WINDOW = (0.5 - 0.5 * np.cos(2 * np.pi * np.arange(N_FFT) / N_FFT)).astype(np.float32)  # periodic hann
 
 
+# threads per separation model, set from this machine (util.model_threads): the models run alongside the picture
+# analysis, and more threads than its full-speed cores only fight over them
+MODEL_THREADS = model_threads()
+
+
 def models_dir() -> Path:
     return Path(os.getenv("REA_VIDEO_MODELS", str(Path.home() / ".cache/rea-video/models"))).expanduser()
 
@@ -35,60 +40,60 @@ def models_dir() -> Path:
 MODEL_SHA256 = "317554b07fe1ea5279a77f2b1520a41ea4b93432560c4ffd08792c30fddf9adc"  # 校验下载，防替换
 
 
-def ensure_model(force: bool = False) -> Path:
-    p = models_dir() / MODEL_NAME
-    if not force and p.is_file() and sha256_file(p) == MODEL_SHA256:
+def ensure_file(name: str, url: str, sha256: str, size: str, force: bool = False) -> Path:
+    """A model file in models_dir(), downloaded once and checked against its SHA-256."""
+    p = models_dir() / name
+    if not force and p.is_file() and sha256_file(p) == sha256:
         return p
     p.parent.mkdir(parents=True, exist_ok=True)
-    LOG.info("downloading %s (~67 MB) -> %s", MODEL_NAME, p)
+    LOG.info("downloading %s (%s) -> %s", name, size, p)
     # per-process temp name: several decompose runs may download at the same time
     tmp = p.with_name(f"{p.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
     try:
-        fetch(MODEL_URL, tmp)
-        if sha256_file(tmp) != MODEL_SHA256:
-            raise OSError(f"checksum mismatch for {MODEL_NAME} ({tmp.stat().st_size} bytes); delete it and retry")
+        fetch(url, tmp)
+        if sha256_file(tmp) != sha256:
+            raise OSError(f"checksum mismatch for {name} ({tmp.stat().st_size} bytes); delete it and retry")
         tmp.replace(p)  # atomic: readers see the old file or the complete new one
     finally:
         tmp.unlink(missing_ok=True)
     return p
 
 
-def _session():
+def ensure_model(force: bool = False) -> Path:
+    return ensure_file(MODEL_NAME, MODEL_URL, MODEL_SHA256, "~67 MB", force=force)
+
+
+def make_ort_session(model: Path, threads: int | None = None):
+    """Create an ONNX Runtime session with bounded CPU threads or optional DirectML GPU (`REA_STEMS_GPU=1`)."""
     import onnxruntime as ort
 
-    # the separation runs alongside the shot analysis and the OCR pass: two threads, not every core (onnxruntime's
-    # default), which slows everything running beside it (measured on a 30 s clip: whole run 90 s with 6 threads,
-    # 77 s with 2). REA_STEMS_THREADS overrides.
-    opts = ort.SessionOptions()
+    so = ort.SessionOptions()
     try:
-        opts.intra_op_num_threads = max(1, int(os.environ.get("REA_STEMS_THREADS", "") or 2))
+        so.intra_op_num_threads = max(1, int(os.environ.get("REA_STEMS_THREADS", "") or (threads or MODEL_THREADS)))
     except ValueError:
-        opts.intra_op_num_threads = 2
-    opts.inter_op_num_threads = 1
-    # REA_STEMS_GPU=1 runs the model on the graphics card (DirectML). Off by default: it runs beside the OCR pass,
-    # and two threads running DirectML sessions at once crash the process.
+        so.intra_op_num_threads = threads or MODEL_THREADS
+    so.inter_op_num_threads = 1
     gpu = os.environ.get("REA_STEMS_GPU", "0") == "1" and "DmlExecutionProvider" in ort.get_available_providers()
-    providers = ["DmlExecutionProvider", "CPUExecutionProvider"] if gpu else ["CPUExecutionProvider"]
+    if gpu:
+        try:
+            go = ort.SessionOptions()
+            go.intra_op_num_threads, go.inter_op_num_threads = so.intra_op_num_threads, 1
+            go.enable_mem_pattern = False  # required by DirectML
+            go.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            return ort.InferenceSession(str(model), sess_options=go, providers=["DmlExecutionProvider", "CPUExecutionProvider"])
+        except Exception as exc:  # pragma: no cover - depends on the graphics driver
+            LOG.warning("stems on the graphics card (DirectML) failed, using the CPU: %s", str(exc)[:160])
+    return ort.InferenceSession(str(model), sess_options=so, providers=["CPUExecutionProvider"])
 
-    def make(model: Path):
-        if gpu:
-            try:
-                o = ort.SessionOptions()
-                o.intra_op_num_threads, o.inter_op_num_threads = opts.intra_op_num_threads, 1
-                o.enable_mem_pattern = False  # required by DirectML
-                o.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-                return ort.InferenceSession(str(model), sess_options=o, providers=providers)
-            except Exception as exc:  # pragma: no cover - depends on the graphics driver
-                LOG.warning("stems on the graphics card (DirectML) failed, using the CPU: %s", str(exc)[:160])
-        return ort.InferenceSession(str(model), sess_options=opts, providers=["CPUExecutionProvider"])
 
+def _session():
     try:
-        return make(ensure_model())
+        return make_ort_session(ensure_model())
     except Exception as e:  # corrupted cache (e.g. an older interrupted download): fetch again once
         if "protobuf" not in str(e).lower() and "load model" not in str(e).lower():
             raise
         LOG.warning("cached stem model is unreadable (%s); downloading again", str(e)[:120])
-        return make(ensure_model(force=True))
+        return make_ort_session(ensure_model(force=True))
 
 
 def load_stereo(path: str | Path) -> np.ndarray | None:
@@ -163,6 +168,91 @@ def extract_stems(path: str | Path, out_dir: str | Path) -> dict:
         return {"ok": False, "reason": f"{type(e).__name__}: {e}", "original": str(out / "original.wav")}
     save_wav(voc, out / "vocals.wav")
     save_wav(inst, out / "music.wav")
-    return {"ok": True, "model": MODEL_NAME, "original": str(out / "original.wav"), "vocals": str(out / "vocals.wav"),
-            "music": str(out / "music.wav"), "level_db": {"mix": round(_db(mix), 1), "vocals": round(_db(voc), 1),
-                                                         "music": round(_db(inst), 1)}}
+    got = {"ok": True, "model": MODEL_NAME, "original": str(out / "original.wav"), "vocals": str(out / "vocals.wav"),
+           "music": str(out / "music.wav"), "level_db": {"mix": round(_db(mix), 1), "vocals": round(_db(voc), 1),
+                                                        "music": round(_db(inst), 1)}}
+    # effects get a track of their own (dialogue / music / effects model): the two stems above both carry some
+    from .effects import extract_effects
+
+    fx = extract_effects(path, out_dir)
+    if fx.get("ok"):
+        got["effects"] = fx["effects"]
+        got["level_db"]["effects"] = fx["level_db"]
+        got["effects_model"] = fx["model"]
+        save_wav(_without_effect_hits(inst, fx["effects"]), out / "music.wav")
+    return got
+
+
+def _without_effect_hits(inst: np.ndarray, effects_wav: str | Path) -> np.ndarray:
+    """The accompaniment with the effects track taken out only where an effect sounds; the music elsewhere stays as it is."""
+    from .effects import detect
+
+    hits = detect(effects_wav)
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(effects_wav), "-ac", "1", "-ar", str(SR), "-f", "f32le", "-"], capture_output=True)
+    if not hits or r.returncode != 0 or not r.stdout:
+        return inst
+    fx = np.frombuffer(r.stdout, np.float32)
+    n = inst.shape[1]
+    fx = np.pad(fx, (0, max(0, n - len(fx))))[:n]
+    spans: list[list[int]] = []
+    for e in sorted(hits, key=lambda e: e["t"]):
+        a, z = max(0, int((e["t"] - 0.03) * SR)), min(n, int((e["t"] + e["dur"] + 0.08) * SR))
+        if z <= a:
+            continue
+        if spans and a <= spans[-1][1]:  # effects that overlap are one stretch, with one gain
+            spans[-1][1] = max(spans[-1][1], z)
+        else:
+            spans.append([a, z])
+    sub = np.zeros_like(inst)
+    w = np.hanning(441).astype(np.float32)
+    w /= w.sum()
+    for a, z in spans:
+        seg = fx[a:z]
+        denom = float(np.dot(seg, seg)) + 1e-8
+        gate = np.convolve(np.ones(z - a, np.float32), w, "same").astype(np.float32) if z - a > len(w) else 1.0  # 10 ms edges
+        for c in range(inst.shape[0]):
+            sub[c, a:z] = float(np.clip(np.dot(inst[c, a:z], seg) / denom, 0.0, 1.5)) * gate * seg
+    return inst - sub
+
+
+SFX_DIR = "sfx"
+
+
+def cut_sfx(src: str | Path, sfx: list[dict], out_dir: str | Path, limit: int = 60, groups: list[dict] | None = None) -> int:
+    """One short clip per sound effect (out_dir/sfx/sfx_NN.wav), cut from the separated effects track when there
+    is one, else from the original sound, so a reader can hear what each one is before looking for a similar one.
+    Sets e["clip"]; returns how many were written."""
+    import shutil
+
+    d = Path(out_dir) / SFX_DIR
+    shutil.rmtree(d, ignore_errors=True)
+    for e in sfx:
+        e.pop("clip", None)
+    fx = Path(out_dir) / "stems" / "effects.wav"
+    if fx.is_file():  # the effect alone, without the voice and music around it
+        src = fx
+    if not sfx or not Path(src).is_file():
+        return 0
+    picks = [(k, sfx[g["rep"]]) for k, g in enumerate(groups, 1)] if groups is not None else list(enumerate(sfx[:limit], 1))
+    if not picks:
+        return 0
+    d.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for i, e in picks[:limit]:
+        t = float(e.get("t", 0.0))
+        a = max(0.0, t - 0.12)  # a little lead-in so the attack is heard
+        dur = min(max(float(e.get("dur") or 0.0), 0.3) + 0.35, 1.5)
+        f = d / f"sfx_{i:02d}.wav"
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{a:.3f}", "-t", f"{dur:.3f}", "-i", str(src), "-vn",
+                            "-ac", "1", "-ar", "22050", "-af", "afade=t=out:st={:.3f}:d=0.08".format(max(0.0, dur - 0.08)),
+                            "-c:a", "pcm_s16le", str(f)], capture_output=True)
+        if r.returncode == 0 and f.is_file() and f.stat().st_size > 100:
+            e["clip"] = f"{SFX_DIR}/{f.name}"
+            n += 1
+    for g in groups or []:  # one clip per distinct sound, shared by every time it is used
+        clip = sfx[g["rep"]].get("clip")
+        g["clip"] = clip
+        for i in g.get("members") or [j for j, e in enumerate(sfx) if e.get("group") == g["id"]]:
+            if clip:
+                sfx[i]["clip"] = clip
+    return n

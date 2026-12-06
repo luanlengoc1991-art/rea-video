@@ -12,6 +12,7 @@
   4. routing.yaml 中 signals/route/prefer/verify 引用都存在
   5. prefer 中的每个模型至少支持 route 链中的一个原语
   6. verified.date 超过 90 天给 warning（提示需要复核）
+  7. prompting.yaml（各模型的提示词写法）里的模型 id、字段和来源
 """
 from __future__ import annotations
 
@@ -133,6 +134,63 @@ def main() -> int:
             errors.append(f"routing.{key} 中存在重复 id")
         for r in routing.get(key, []):
             check_rule(r, key)
+
+    # ---------- 提示词写法 ----------
+    notes = load_yaml(CAP / "prompting.yaml") or {}
+    text_keys = {"structure", "language", "length", "multi_shot", "references", "dialogue", "negatives", "camera", "frame_mode", "frames", "rewriter"}
+    list_keys = {"pitfalls", "unverified", "sources"}
+    if not all(isinstance(x, str) for x in notes.get("keyframes", [])):
+        errors.append("prompting.yaml: keyframes 每一条都应是字符串")
+    for mid, n in (notes.get("models") or {}).items():
+        if mid not in models:
+            errors.append(f"prompting.yaml: 未知模型 {mid}")
+        if n.get("basis") not in ("probe", "user", "vendor", "third-party", "knowledge"):
+            errors.append(f"prompting.yaml:{mid}: basis 缺失或取值不对")
+        if not n.get("sources") or not all(str(u).startswith("http") for u in n["sources"]):
+            errors.append(f"prompting.yaml:{mid}: sources 至少一个 http(s) 链接")
+        for k, x in n.items():
+            if k == "basis":
+                continue
+            if k == "lint":  # machine-checked format rules for final prompts (rea_video/generation.py lint_prompt)
+                ok = isinstance(x, dict) and set(x) <= {"language", "max_chars", "max_cjk", "require", "forbid"} and all(
+                    isinstance(f, dict) and f.get("re") and f.get("why") and set(f) <= {"re", "why", "when", "level"}
+                    and f.get("when") in (None, "refs") and f.get("level") in (None, "error", "warn") for f in x.get("forbid") or [])
+                if not ok:
+                    errors.append(f"prompting.yaml:{mid}: lint 格式不对")
+                continue
+            if k == "draft":  # the layout of the tool's prompt draft for this model (rea_video/generation.py _draft)
+                keys = {"lang", "head", "shot", "first_shot", "remix_shot", "join", "image_tag", "video_tag",
+                        "negatives_line", "camera_brackets", "dialogue_fmt", "sfx_fmt", "tail"}
+                ok = isinstance(x, dict) and set(x) <= keys and x.get("lang") in (None, "zh", "en")
+                for f in ("shot", "first_shot", "remix_shot"):
+                    for v in ((x or {}).get(f).values() if isinstance((x or {}).get(f), dict) else [(x or {}).get(f)]):
+                        try:
+                            v and v.format(i=1, I_WORD="ONE", text="", a="", z="", at="", s0=0, s1=1, d=1)
+                        except (KeyError, IndexError, ValueError):
+                            ok = False
+                for f in ("dialogue_fmt", "sfx_fmt"):
+                    for v in ((x or {}).get(f).values() if isinstance((x or {}).get(f), dict) else [(x or {}).get(f)]):
+                        try:
+                            v and v.format(speaker="S1", lang="English", text="", emotion="")
+                        except (KeyError, IndexError, ValueError):
+                            ok = False
+                if not ok:
+                    errors.append(f"prompting.yaml:{mid}: draft 格式不对")
+                continue
+            if k in text_keys and not isinstance(x, str) or k in list_keys and not (isinstance(x, list) and all(isinstance(i, str) for i in x)):
+                errors.append(f"prompting.yaml:{mid}: 字段 {k} 类型不对")
+            elif k not in text_keys | list_keys:
+                errors.append(f"prompting.yaml:{mid}: 未知字段 {k}")
+        if mid in models:
+            m_aud = (models[mid].get("audio") or {}).get("native")
+            dlg = str(n.get("dialogue") or "")
+            if m_aud is True and ("没有音频" in dlg or "没有原生音频" in dlg):
+                errors.append(f"{mid}: models 标了 audio.native=true，但 prompting.yaml 写无原生音频")
+            if m_aud is False and "video.native_audio" in (models[mid].get("primitives") or []):
+                errors.append(f"{mid}: audio.native=false 但 primitives 含 video.native_audio")
+    for mid, m in live.items():
+        if m.get("category") == "video" and mid not in (notes.get("models") or {}):
+            warnings.append(f"{mid}: 还没有提示词写法（prompting.yaml）")
 
     # ---------- 输出 ----------
     print(f"原语 {len(primitives)} 个，指标 {len(metrics)} 个，模型 {len(models)} 个（可用 {len(live)}），"

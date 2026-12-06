@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from .i18n import LangDict, T, join, model_name, semi
+from .util import LOG
 
 CAP = Path(__file__).resolve().parent / "capabilities"
 
@@ -26,27 +27,27 @@ LABEL_ROUTE = {
     "film_footage": ("R21-film-footage", "source_footage", None),
 }
 NOTE = LangDict({
-    "ai_video": "原片为 AI 生成：取原镜头首尾帧做首尾帧生成，可高度还原构图与动作；换主体时先用图像模型改首帧",
-    "live_action": "原片为实拍：按拍摄方案（景别/机位/打光）重新拍摄；没有拍摄条件时才用 AI 图生视频近似（以首帧为参考）",
+    "ai_video": "原片为 AI 生成：用视频模型重做；和哪些镜头一起生成、喂什么（参考原片、关键帧或首尾帧）按所选模型排，见复刻方案的生成单元",
+    "live_action": "原片为实拍：按拍摄方案（景别/机位/打光）重新拍摄；也可以改用 AI 生成",
     "avatar": "数字人口播：先克隆/合成配音，再用数字人模型由人像 + 音频驱动",
-    "cg_3d": "3D 渲染：可用首尾帧 AI 生成近似；需要精确多角度时走 3D 建模 + Blender 渲染",
-    "code_render": "代码渲染：用 Remotion/HTML 按文字轨与版式重建，100% 可控，不需要生成模型",
+    "cg_3d": "3D 渲染：可以用视频模型近似（见复刻方案的生成单元）；需要精确多角度时走 3D 建模 + Blender 渲染",
+    "code_render": "代码渲染：让编程能力强的模型（如 Claude Opus 5.5 及以上、Gemini 4 系列）按节奏表、关键帧和版式写代码重建，可以参考 HyperFrames、Remotion 这类 HTML 视频框架；100% 可控，不需要视频模型",
     "screen_capture": "录屏/截图：用真实界面录屏或网页截图重建",
     "still_motion": "静态图推拉：用一张图 + 测得的缩放/平移参数在本地 ffmpeg 精确复刻",
     "static_hold": "静帧：一张图定格即可",
-    "anim_2d": "2D 动画：先出角色设定图定画风，再首尾帧生成；要精确口型和动作时做 AE / Live2D / Spine 工程",
+    "anim_2d": "2D 动画：先出角色设定图定画风，再用视频模型生成（见复刻方案的生成单元）；要精确口型和动作时做 AE / Live2D / Spine 工程",
     "stop_motion": "定格动画：首选真的拍（手机固定 + 定格 App，每秒约 12 张）；AI 生成只能近似顿挫感",
     "film_footage": "影视片段：画面剪自已有的电影/电视剧/短剧，复刻要找到原片对应片段再剪（版权属于片方，商用要授权）；不用原片时，按同样景别、机位和打光自己拍，或用 AI 做近似画面",
 }, en={
-    "ai_video": "Source is AI-generated: use the shot's first and last frames for first/last-frame generation to closely match composition and motion; to change the subject, edit the first frame with an image model first",
-    "live_action": "Source is live action: reshoot per the shooting plan (shot size / camera setup / lighting); only fall back to AI image-to-video (first frame as reference) when a shoot is not possible",
+    "ai_video": "Source is AI-generated: remake it with a video model; which shots share a call and what it is fed (the source clip, keyframes or first / last frames) depend on the chosen model, see the generation units in the remake plan",
+    "live_action": "Source is live action: reshoot per the shooting plan (shot size / camera setup / lighting); it can also be remade with AI instead",
     "avatar": "Digital-avatar talking head: clone or synthesize the voice first, then drive an avatar model from a portrait + the audio",
-    "cg_3d": "3D render: AI first/last-frame generation gives an approximation; for precise multiple angles, model in 3D and render in Blender",
-    "code_render": "Code render: rebuild in Remotion / HTML from the text tracks and layout, 100% controllable, no generative model needed",
+    "cg_3d": "3D render: a video model gives an approximation (see the generation units); for precise multiple angles, model in 3D and render in Blender",
+    "code_render": "Code render: have a strong coding model (such as Claude Opus 5.5 or later, or the Gemini 4 series) rebuild it in code from the rhythm, key frames and layout, optionally on an HTML video framework such as HyperFrames or Remotion; 100% controllable, no video model needed",
     "screen_capture": "Screen recording / screenshot: rebuild from a real screen recording or web screenshot",
     "still_motion": "Still-image move: one image + the measured zoom / pan parameters, reproduced exactly with local ffmpeg",
     "static_hold": "Static frame: one held image is enough",
-    "anim_2d": "2D animation: make a character sheet to lock the style, then first/last-frame generation; for precise lip sync and motion, build an AE / Live2D / Spine project",
+    "anim_2d": "2D animation: make a character sheet to lock the style, then generate with a video model (see the generation units); for precise lip sync and motion, build an AE / Live2D / Spine project",
     "stop_motion": "Stop motion: shooting for real is the first choice (phone locked off + a stop-motion app, about 12 frames per second); AI generation only approximates the stepped feel",
     "film_footage": "Film / TV footage: the picture is cut from an existing film, series or short drama; a remake has to find the same clip in the source and cut it (rights belong to the studio, commercial use needs a licence); without the source, shoot it yourself with the same shot size, camera setup and lighting, or approximate it with AI",
 })
@@ -69,15 +70,106 @@ AI_EDITS_EN = {  # (what was done, how) in English, same keys as AI_EDITS
     "object_edit": ("object added / removed / replaced", "after the shoot, change the object in frame with a video-editing model"),
     "beautify": ("beauty filter / face slimming", "the beauty tools in CapCut, beauty camera apps etc. are enough, no generative model needed"),
 }
-CAPSULE_ENGINES = {"seedance2.0": (4, 15), "minimax-h3": (4, 15)}
+def engine_range(engine: str | None, models: dict | None = None) -> tuple[int, int]:
+    """Seconds one call of this model can make (min, max), from the capability map; (4, 15) for a name it lacks."""
+    key = re.sub(r"[^a-z0-9]", "", str(engine or "").lower())
+    for m in (models if models is not None else Planner().models).values():
+        if re.sub(r"[^a-z0-9]", "", m["id"].lower()) == key:
+            d = (m.get("limits") or {}).get("duration_s") or {}
+            return int(d.get("min") or 1), int(d.get("max") or 15)
+    return 4, 15
+
+
+PROMPT_KEYS = ("image_prompt", "video_prompt", "video_prompt_en", "motion_prompt", "motion_prompt_en")
 
 
 def shot_prompts(shot: dict) -> dict:
     """Reverse-engineered prompts for one shot: the agent's review wins over the VLM (it is the later, checked pass)."""
     out = {}
     for src in ((shot.get("vlm") or {}).get("replication") or {}, (shot.get("review") or {}).get("replication") or {}):
-        out.update({k: v for k, v in src.items() if k in ("image_prompt", "video_prompt", "video_prompt_en") and v})
+        out.update({k: v for k, v in src.items() if k in PROMPT_KEYS and v})
     return out
+
+
+HAILUO_MOVES = {
+    "推": "[Push in]", "push-in": "[Push in]",
+    "拉": "[Pull out]", "pull-out": "[Pull out]",
+    "摇": "[Pan right]", "pan": "[Pan right]",
+    "移": "[Truck right]", "track": "[Tracking shot]",
+    "摇/移": "[Pan right,Truck right]", "拉/摇/移": "[Pull out,Pan right]",
+    "跟": "[Tracking shot]", "tracking": "[Tracking shot]",
+    "环绕": "[Pan right,Truck left]", "orbit": "[Pan right,Truck left]",
+    "手持": "[Shake]", "handheld": "[Shake]",
+}
+
+
+def hailuo_bracket(shot: dict) -> str:
+    """Hailuo 2.3's fixed bracket camera command for a shot, from its measured or seen camera movement."""
+    from .aspects.vocab import canon
+
+    cm = ((shot.get("aspects") or {}).get("camera") or {}).get("measured") or {}
+    v = shot.get("review") or shot.get("vlm") or {}
+    move = cm.get("move") or v.get("camera_move")
+    c = canon(move) if move else None
+    if c and c in HAILUO_MOVES:
+        return HAILUO_MOVES[c]
+    if move and str(move).lower() in HAILUO_MOVES:
+        return HAILUO_MOVES[str(move).lower()]
+    feat_d = shot.get("features") or {}
+    traj = feat_d.get("camera_traj")
+    if traj == "push_in":
+        return "[Push in]"
+    if traj == "pull_out":
+        return "[Pull out]"
+    if traj == "pan_left":
+        return "[Pan left]"
+    if traj == "pan_right":
+        return "[Pan right]"
+    if traj == "tilt_up":
+        return "[Tilt up]"
+    if traj == "tilt_down":
+        return "[Tilt down]"
+    feat = feat_d.get("camera")
+    if feat == "handheld_like":
+        return "[Shake]"
+    if feat == "smooth_move":
+        return "[Tracking shot]"
+    if feat == "planar_zoom_pan":
+        z = feat_d.get("zoom_per_s", 0.0)
+        return "[Push in]" if z > 0.01 else "[Pull out]" if z < -0.01 else "[Pan right]"
+    return "[Static shot]"
+
+
+def camera_move_words(shot: dict) -> tuple[str, str]:
+    """Only the camera move (report language, English), for first-frame mode where static framing is already in the image."""
+    from .aspects.vocab import ZH2EN, canon, show
+
+    cm = ((shot.get("aspects") or {}).get("camera") or {}).get("measured") or {}
+    v = shot.get("review") or shot.get("vlm") or {}
+    move = cm.get("move") or (v.get("camera_move") if v.get("camera_move") not in (None, "", "固定", "static") else None)
+    if not move:
+        feat_d = shot.get("features") or {}
+        traj = feat_d.get("camera_traj")
+        traj_map = {
+            "push_in": (T("镜头推近", "camera push-in"), "camera push-in"),
+            "pull_out": (T("镜头拉远", "camera pull-out"), "camera pull-out"),
+            "pan_left": (T("镜头左摇/左移", "camera pan/truck left"), "camera pan/truck left"),
+            "pan_right": (T("镜头右摇/右移", "camera pan/truck right"), "camera pan/truck right"),
+            "tilt_up": (T("镜头上摇/上移", "camera tilt/pedestal up"), "camera tilt/pedestal up"),
+            "tilt_down": (T("镜头下摇/下移", "camera tilt/pedestal down"), "camera tilt/pedestal down"),
+            "handheld": (T("手持镜头", "handheld camera"), "handheld camera"),
+        }
+        if traj in traj_map:
+            return traj_map[traj]
+        feat = feat_d.get("camera")
+        if feat == "handheld_like":
+            return T("手持镜头", "handheld camera"), "handheld camera"
+        if feat == "smooth_move":
+            return T("镜头平滑移动", "smooth camera movement"), "smooth camera movement"
+        return T("固定镜头", "static camera"), "static camera"
+    c = canon(move)
+    en_m = ZH2EN.get(c) or (move if move.isascii() else "moves")
+    return T("镜头{m}", "camera {m}", m=show(move)), f"camera {en_m}"
 
 
 def _where(cx: float | None, cy: float | None) -> tuple[str, str] | None:
@@ -90,6 +182,22 @@ def _where(cx: float | None, cy: float | None) -> tuple[str, str] | None:
         return "主体在画面正中", "subject centred in frame"
     return f"主体在画面{v[0]}{h[0]}".replace("上部中间", "上部正中").replace("下部中间", "下部正中"), \
         f"subject in the {(v[1] + ' ') if v[1] else ''}{h[1]} of the frame".replace("upper centre", "upper middle").replace("lower centre", "lower middle")
+
+
+def with_acting(prompt: str, act: dict | None, image: bool = False, en: bool = False) -> str:
+    """Add the visible acting (face, body, change over time, strength) to a shot prompt, unless the prompt already
+    carries it. Readers' prompts tend to name the emotion or leave the face out, which gives a flat or mask-like remake.
+    en=True: the English prompt, which only takes English acting words."""
+    from .performance import image_line, prompt_line, prompt_line_en
+
+    line = prompt_line_en(act) if en else image_line(act) if image else prompt_line(act)
+    if not prompt or not line:
+        return prompt
+    cue = ((act or {}).get("en") or "") if en else ((act or {}).get("face") or "")
+    if cue and cue in prompt:
+        return prompt
+    end = "" if prompt.rstrip().endswith(("。", ".", "；", ";")) else ". " if en else T("。", ". ")
+    return prompt.rstrip() + end + line
 
 
 def framing_words(shot: dict) -> tuple[str, str]:
@@ -109,22 +217,18 @@ def framing_words(shot: dict) -> tuple[str, str]:
     comp = comp.get("agent") or comp.get("vlm")
     where = _where(fm.get("center_x"), fm.get("center_y")) if fm.get("subject") in ("face", "focus") else None
     move = cm.get("move") or (v.get("camera_move") if v.get("camera_move") not in (None, "", "固定", "static") else None)
-    loc = [x for x in (size, angle, comp or (where and (where[1] if lang() == "en" else where[0])),
-                       move and T("镜头{m}", "camera {m}", m=move)) if x]
-    en_size = {"大特写": "extreme close-up", "特写": "close-up", "近景": "medium close-up", "中景": "medium shot",
-               "全景": "full shot", "远景": "wide shot"}
-    en_move = {"推": "push-in", "拉": "pull-out", "摇/移": "pan / track", "摇": "pan", "移": "track", "跟": "follow",
-               "环绕": "orbit", "手持": "handheld"}
-    en_angle = {"平视": "eye level", "略俯拍": "slightly high angle", "俯拍": "high angle", "顶拍": "top-down overhead",
-                "略仰拍": "slightly low angle", "仰拍": "low angle"}
+    from .aspects.vocab import ZH2EN, canon, show
 
-    def head(x):  # "顶拍（正上方俯拍桌面）" -> "顶拍"
-        return re.split(r"[（(，,]", x)[0].strip() if x else x
+    loc = [x for x in (show(size), show(angle), comp or (where and (where[1] if lang() == "en" else where[0])),
+                       move and T("镜头{m}", "camera {m}", m=show(move))) if x]
 
-    en = [en_size.get(head(size), size if size and size.isascii() else None),
-          en_angle.get(head(angle), angle if angle and angle.isascii() else None),
+    def en_of(x):  # the English prompt always gets English words, whatever the report language
+        c = canon(x) if x else None
+        return ZH2EN.get(c) or (x if x and x.isascii() else None)
+
+    en = [en_of(size), en_of(angle),
           comp if comp and comp.isascii() else (where[1] if where and not comp else None),
-          move and ("camera " + en_move.get(move, move if move.isascii() else "moves"))]
+          move and ("camera " + (en_of(move) or "moves"))]
     return T("，", ", ").join(loc), ", ".join(x for x in en if x)
 
 
@@ -178,11 +282,11 @@ def code_scene(shot: dict) -> dict:
     pal = motion.get("palette") or {}
     return {"picture": str(desc), "particles": facts.get("fine_dark", 0.0) > 0.5, "style": code_style(shot),
             "move": _move_words(shot.get("features") or {}), "on_screen_text": words[:6],
-            "background": pal.get("background"), "palette": [c["hex"] for c in pal.get("colours", [])[:5]],
+            "background": pal.get("background"), "palette": [c["hex"] for c in pal.get("colours", [])[:5]], "drawn": motion.get("drawn") or [],
             "events": motion.get("events", []), "sequences": motion.get("sequences", []), "layer": motion.get("layer"),
             "static": motion.get("static", []), "elements_sheet": motion.get("elements_sheet"),
             "strip": (shot.get("assets") or {}).get("strip"), "transition_in": shot.get("transition_in"),
-            "flash_s": shot.get("flash_s")}
+            "flash_s": shot.get("flash_s"), **({"transition": shot["transition"]} if shot.get("transition") else {})}
 
 
 # how a code-rendered picture is built, from the measured look; keys of CODE_STYLES
@@ -197,8 +301,10 @@ def code_style(shot: dict) -> str:
     if kind in ("procedural", "neon"):
         return kind
     sure = {it.get("text") for it in text.get("items", []) if it.get("conf", 0) >= 0.85}
+    # chart values are bare figures ("1,280", "37%", "$4.2M"); counters inside a label ("87人", "第1首") are not a chart
     numbers = {w for tr in text.get("tracks", []) for w in tr.get("texts", [])
-               if w in sure and re.search(r"[1-9]", w)}  # "000" / "0" are usually OCR noise on shapes
+               if w in sure and re.search(r"[1-9]", w)  # "000" / "0" are usually OCR noise on shapes
+               and re.fullmatch(r"[-+−$¥€£]?\d[\d,.]*\s*(%|[kKmMbB]|万|亿)?", w.strip())}
     if len(numbers) >= 3:
         return "data"
     if facts.get("ui_text", 0.0) > 0.5 or facts.get("ui_gray", 0.0) > 0.5 or facts.get("text_like", 0.0) > 0.6:
@@ -244,6 +350,13 @@ def CODE_STYLES() -> dict[str, tuple[str, str]]:
     }
 
 
+def user_capabilities() -> Path:
+    """Where a user's own capability entries live (models looked up after the shipped map was written)."""
+    from .memory import home
+
+    return home() / "capabilities"
+
+
 def _load(name: str):
     with (CAP / name).open(encoding="utf-8") as f:
         return yaml.safe_load(f)
@@ -254,9 +367,25 @@ class Planner:
         self.routing = _load("routing.yaml")
         self.rules = {r["id"]: r for r in self.routing["rules"]}
         self.models = {}
+        notes = _load("prompting.yaml") or {}
+        self.prompting: dict[str, dict] = notes.get("models") or {}   # how to write prompts for each model
         for f in sorted((CAP / "models").glob("*.yaml")):
             for m in (yaml.safe_load(f.read_text(encoding="utf-8")) or {}).get("models", []):
                 self.models[m["id"]] = m
+        # the user's own entries (~/.rea-video/capabilities/models/*.yaml, written after looking a model up) win over
+        # the shipped map: same layout, plus an optional "prompting" block per model
+        for f in sorted((user_capabilities() / "models").glob("*.yaml")):
+            try:
+                doc = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+            except yaml.YAMLError as exc:
+                LOG.warning("skipping %s: %s", f, exc)
+                continue
+            for m in doc.get("models", []) if isinstance(doc, dict) else []:
+                if isinstance(m, dict) and m.get("id") and m.get("primitives"):
+                    self.models[m["id"]] = dict(m, local=str(f))
+                    if isinstance(m.get("prompting"), dict):
+                        self.prompting[m["id"]] = m["prompting"]
+        self.keyframe_notes: list[str] = notes.get("keyframes") or []  # frame-picking practice shared by all models
 
     def edit_steps(self, edits: list | None) -> list[dict]:
         """Image readers' list of AI edits on a filmed shot -> post-production steps with candidate models."""
@@ -272,13 +401,21 @@ class Planner:
                         "how": T(how, how_en) + (T("（{n}）", " ({n})", n=" / ".join(names)) if names else "")})
         return out
 
-    def plan_shot(self, label: str, shot: dict, video: dict, engine: str = "seedance2.0") -> dict:
+    def plan_shot(self, label: str, shot: dict, video: dict, engine: str = "minimax-h3") -> dict:
         rule_id, executor, gen_type = LABEL_ROUTE.get(label, ("R14-ambient-broll", "capsule_cinema", "text_to_video"))
+        from .dance import move_of
+
+        moved = move_of({**shot, "base": {"label": label}})
+        if moved:  # the moves are the point: driven from the source clip; capsule-cinema keeps the original until then
+            rule_id, executor, gen_type = "R04-precise-motion", "motion_drive", None
         rule = self.rules.get(rule_id, {})
         candidates = [{"id": m, "name": model_name(self.models[m]["name"]), "status": self.models[m]["status"]}
                       for m in rule.get("prefer", []) if m in self.models and self.models[m]["status"] != "shutdown"]
         plan = {"label": label, "rule": rule_id, "route": rule.get("route", []), "candidates": candidates,
-                "verify": rule.get("verify", []), "executor": executor, "note": NOTE.get(label, "")}
+                "verify": rule.get("verify", []), "executor": executor,
+                "note": T("动作是看点：用原片这段当动作驱动（见复刻方案「动作驱动」），不用首尾帧生成",
+                          "the moves are the point: drive them from this stretch of the source (see “Motion drive” "
+                          "in the remake plan) instead of first / last frame generation") if moved else NOTE.get(label, "")}
         dur = float(shot["duration"])
         mat = shot.get("material") or {}
         user_assets = []
@@ -297,24 +434,6 @@ class Planner:
         if refs:
             plan["references"] = refs
             plan["note"] += semi() + T("生成时作参考：", "references for generation: ") + join(dict.fromkeys(r["kind_zh"] for r in refs))
-        if executor == "capsule_cinema":
-            lo, hi = CAPSULE_ENGINES.get(engine, (4, 15))
-            gen_dur = int(min(hi, max(lo, round(dur + 0.49))))
-            rep = shot_prompts(shot)
-            prompt = rep.get("video_prompt") or (shot.get("vlm") or shot.get("review") or {}).get("description") or ""
-            # the measured / seen framing goes in front, so a remake keeps the camera height, angle and subject position
-            fw, fw_en = framing_words(shot)
-            still = T("，", ", ").join(w for w in fw.split(T("，", ", ")) if not w.startswith(T("镜头", "camera ")))
-            plan["capsule"] = {
-                "engine": engine, "generation_type": gen_type, "duration": gen_dur,
-                "trim_to": round(dur, 3), "aspect_ratio": video.get("aspect_ratio", "9:16"),
-                "prompt": _with_framing(prompt, fw), "prompt_en": _with_framing(rep.get("video_prompt_en", ""), fw_en),
-                "image_prompt": _with_framing(rep.get("image_prompt", ""), still), "framing": fw,
-                "needs_split": dur > hi,
-            }
-            if not prompt:
-                plan["capsule"]["prompt_missing"] = T("未运行 VLM，缺少视频提示词；请用 --vlm 重新拆解或手动补写",
-                                                      "VLM was not run, so there is no video prompt; re-run the breakdown with --vlm or write one by hand")
         if executor == "local_ffmpeg":
             m = shot.get("features", {})
             plan["local"] = {"zoom_per_s": m.get("zoom_per_s", 0.0), "pan_px_per_s": m.get("pan_px_per_s", 0.0),

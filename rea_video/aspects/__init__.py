@@ -11,11 +11,11 @@ import json
 from ..i18n import T, semi
 
 from . import framing, camera, lighting, grade, editing, fmt  # noqa: F401  (registration order matters)
-from .base import FILMED, PHOTOGRAPHIC, REGISTRY, ShotCtx, get
+from .base import FILMED, OWN_FILMED, PHOTOGRAPHIC, REGISTRY, ShotCtx, get
 from .subject import subject
 
-__all__ = ["REGISTRY", "measure_shot", "finalize", "prompt_block", "review_template", "review_guide", "clean_answers",
-           "summary_lines", "check", "shot_text", "report_md", "report_html", "shooting_plan"]
+__all__ = ["REGISTRY", "OWN_FILMED", "PHOTOGRAPHIC", "measure_shot", "finalize", "prompt_block", "review_template", "review_guide", "clean_answers",
+           "summary_lines", "check", "shot_text", "visual_shot_text", "report_md", "report_html", "shooting_plan"]
 
 
 # ---------------------------------------------------------------- per shot ---------------------------------------
@@ -155,6 +155,17 @@ def shot_text(r: dict, brief: bool = False) -> str:
     return semi().join(p for p in parts if p)
 
 
+def visual_shot_text(r: dict) -> str:
+    """Visual composition and light mood for non-filmed shots (AI, 3D, animation, film): no gimbal / rig / fill-lamp talk."""
+    asp = r.get("aspects") or {}
+    fr, cam, li, gr = ((asp.get(k) or {}).get("result") or {} for k in ("framing", "camera", "lighting", "grade"))
+    parts = [fr.get("shot_size"), fr.get("camera_angle"), fr.get("position"),
+             cam.get("move") and T("运镜{m}", "camera {m}", m=cam["move"]),
+             li.get("key_direction") and T("主光{k}", "key light {k}", k=li["key_direction"]),
+             li.get("quality"), gr.get("tone") and T("色调{t}", "{t} tone", t=gr["tone"])]
+    return semi().join(p for p in parts if p)
+
+
 # ---------------------------------------------------------------- report -----------------------------------------
 
 def _src(row: dict) -> str:
@@ -169,15 +180,25 @@ def _src(row: dict) -> str:
     return semi().join(bits)
 
 
-def report_md(b: dict) -> list[str]:
+def report_md(b: dict, user: bool = False) -> list[str]:
+    """user=True (the reader's report): what was seen and measured only. The editing numbers and the shooting plan
+    live in the remake section there, and an image reader's account of the lighting replaces the pixel guess
+    (measured values stay in the fold)."""
     A = b.get("aspects") or {}
     if not any(A.get(a.key) for a in REGISTRY):
         return []
     li = A.get("lighting") or {}
-    L = ["", T("## 拍法、打光与剪辑", "## Camera, lighting and editing"), ""]
-    L += [f"- {x}" for x in summary_lines(b)]
+    L = ["", T("## 拍法与打光", "## Camera and lighting") if user else T("## 拍法、打光与剪辑", "## Camera, lighting and editing"), ""]
+    seen_light = str(((b.get("review_aspects") or {}).get("lighting") or {}).get("lighting_overall") or "")
+    for a in REGISTRY:
+        lines = (A.get(a.key) or {}).get("lines", [])
+        if user and a.key == "editing":
+            continue
+        if user and a.key == "lighting" and seen_light:
+            lines = [T("打光：{l}（看图判断；像素测量见下方折叠）", "Lighting: {l} (image reading; pixel measurements in the fold below)", l=seen_light)]
+        L += [f"- {x}" for x in lines]
     plan = b.get("shooting_plan") or {}
-    if plan:
+    if plan and not user:
         L += ["", T("**复刻拍摄方案**", "**Shooting plan for the remake**"), ""] + [f"{i}. {s}" for i, s in enumerate(plan["steps"], 1)]
         if plan.get("gear"):
             L += ["", T("器材：", "Gear:")] + [f"- {g}" for g in plan["gear"]]
@@ -185,16 +206,16 @@ def report_md(b: dict) -> list[str]:
             L += [T("- 注意：{n}", "- Note: {n}", n=n) for n in li["setup"]["notes"]]
     rows = [(a, r) for a in REGISTRY for r in (A.get(a.key) or {}).get("fields", [])]
     if rows:
-        L += ["", f"<details><summary>{html.escape(T('逐项测量与看图结果（{n} 项）', 'Per-item measurements and image readings ({n})', n=len(rows)))}</summary>", "",
+        L += ["", f"<details class=\"ref\"><summary>{html.escape(T('逐项测量与看图结果（{n} 项）', 'Per-item measurements and image readings ({n})', n=len(rows)))}</summary>", "",
               T("| 维度 | 项目 | 结论 | 来源 |", "| Aspect | Item | Verdict | Sources |"), "|---|---|---|---|"]
         for a, r in rows:
             L.append(f"| {a.title} | {r['zh']} | {str(r['final']).replace('|', '/')} | {_src(r).replace('|', '/')} |")
-        L += ["", "</details>"]
-    L += ["", T("- 说明：光比、软硬、色温、景别由主体像素测得（有人脸用人脸，没有用画面清晰区域，后者是估算）；平台转码会压暗部，软硬和补光偏保守；"
+        L += ["", T("- 说明：光比、软硬、色温、景别由主体像素测得（有人脸用人脸，没有用画面清晰区域，后者是估算）；平台转码会压暗部，软硬和补光偏保守；"
                 "机位角度、光源种类、眼神光、轮廓光以看图结果为准。测量和看图不一致时两者都列出。",
                 "- Note: lighting ratio, soft / hard, colour temperature and shot size are measured on the subject's pixels (the face when there is one, "
                 "otherwise the in-focus region, which is an estimate); platform transcodes crush the shadows, so hardness and fill read conservative; "
                 "camera angle, light source, catchlight and rim light follow the image readers. Where measurement and readers disagree, both are listed.")]
+        L += ["", "</details>"]
     return L
 
 

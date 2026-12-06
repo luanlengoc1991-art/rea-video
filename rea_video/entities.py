@@ -7,6 +7,7 @@ the per-shot references and a "no cast available" note instead of an empty secti
 """
 from __future__ import annotations
 
+from .classify import LABEL_ZH
 from .i18n import LangDict, T, join, semi
 
 KIND_ZH = LangDict({"person": "真人", "animal": "动物", "cartoon": "卡通形象", "avatar": "数字人", "product": "商品", "other": "其他"},
@@ -91,24 +92,73 @@ def cast(b: dict) -> dict:
     return out
 
 
+def speaker_label(b: dict, sid: str) -> str:
+    """How a separated voice (S1, S2 ...) is called in the report: the name a viewer gave it, else "说话人 N"."""
+    for sp in (b.get("speakers") or {}).get("speakers") or []:
+        if sp.get("id") == sid:
+            return sp.get("name") or T("说话人 {n}", "Speaker {n}", n=sid[1:])
+    return ""
+
+
 def script(b: dict) -> list[dict]:
-    """Lines of dialogue / narration with time and speaker, from the whole-video VLM; falls back to segment copy."""
+    """Lines of dialogue / narration with time and speaker, from the whole-video VLM; falls back to segment copy.
+    With more than one separated voice, each line also says which voice it is ("voice": S1 ...)."""
     w = b.get("whole_video_vlm") or {}
+    who = b.get("speakers") or {}
+    turns = who.get("turns") or [] if who.get("count", 0) >= 2 else []
+    from .performance import delivery_at
+
+    heard = [ln for ln in ((b.get("speech") or {}).get("lines") or []) if isinstance(ln, dict)]
     rows = []
     for ln in ((w.get("narration") or {}).get("lines") or []):
         if isinstance(ln, dict) and _s(ln, "text"):
             rows.append({"start": ln.get("start"), "end": ln.get("end"), "speaker": _s(ln, "speaker", 20), "text": _s(ln, "text", 200)})
+            how = _with_measured(_s(ln, "delivery", 60) or delivery_at(b, ln.get("start"), ln.get("end")), _heard_at(heard, ln), pause=False)
+            if how:
+                rows[-1]["delivery"] = how
+            if turns and isinstance(ln.get("start"), (int, float)) and isinstance(ln.get("end"), (int, float)):
+                from .speakers import speaker_at
+
+                voice = speaker_at(turns, float(ln["start"]), float(ln["end"]))
+                if voice:
+                    rows[-1]["voice"] = voice
     if rows:
         return rows
     for ln in ((b.get("speech") or {}).get("lines") or []):  # machine transcript: below the VLM's, above segment copy
         if isinstance(ln, dict) and _s(ln, "text"):
-            rows.append({"start": ln.get("start"), "end": ln.get("end"), "speaker": "", "text": _s(ln, "text", 200), "source": "asr"})
+            voice = _s(ln, "speaker", 8) if turns else ""
+            how = _with_measured(delivery_at(b, ln.get("start"), ln.get("end")), ln)
+            rows.append({"start": ln.get("start"), "end": ln.get("end"), "speaker": speaker_label(b, voice) if voice else "",
+                         "text": _s(ln, "text", 200), "source": "asr", **({"voice": voice} if voice else {}),
+                         **({"delivery": how} if how else {})})
     if rows:
         return rows
     for seg in w.get("segments") or []:
         if isinstance(seg, dict) and _s(seg, "copy"):
             rows.append({"start": seg.get("start"), "end": seg.get("end"), "speaker": "", "text": _s(seg, "copy", 200)})
     return rows
+
+
+def _heard_at(heard: list[dict], ln: dict) -> dict:
+    """The transcribed line that overlaps this line most (the reader's timings are rough), or {}."""
+    a, z = ln.get("start"), ln.get("end")
+    if not isinstance(a, (int, float)) or not isinstance(z, (int, float)):
+        return {}
+    best, got = 0.0, {}
+    for h in heard:
+        if isinstance(h.get("start"), (int, float)) and isinstance(h.get("end"), (int, float)):
+            o = min(z, h["end"]) - max(a, h["start"])
+            if o > best and o >= 0.5 * (z - a):
+                best, got = o, h
+    return got
+
+
+def _with_measured(how: str, heard: dict, pause: bool = True) -> str:
+    """The reader's delivery plus what was measured on the line (rate, pitch, loudness, pause, heard emotion)."""
+    from .prosody import describe
+
+    got = describe(heard.get("prosody"), heard.get("emotion", ""), pause=pause)
+    return semi().join(x for x in (how, got) if x)
 
 
 def open_questions(b: dict) -> list[str]:
@@ -129,24 +179,33 @@ def open_questions(b: dict) -> list[str]:
         elif base.get("uncertain"):
             q.append(f"{tag}{T('：', ': ')}{base['uncertain']}")
         elif base.get("confidence", 1) < 0.6:
-            alt = sorted((base.get("probs") or {}).items(), key=lambda kv: -kv[1])[:2]
+            alt = [kv for kv in sorted((base.get("probs") or {}).items(), key=lambda kv: -kv[1]) if kv[0] != base.get("label")]
             q.append(tag + T("：{l} 只有 {c:.0%} 置信", ": {l} at only {c:.0%} confidence", l=base.get("label_zh", ""), c=base["confidence"])
-                     + (T("，次选 {a}", ", runner-up {a}", a=alt[1][0]) if len(alt) > 1 else ""))
+                     + (T("，次选 {a}", ", runner-up {a}", a=LABEL_ZH.get(alt[0][0], alt[0][0])) if alt else ""))
         unsure = sorted({it.get("kind_zh", "") for it in (r.get("material") or {}).get("items", []) if it.get("real_material") is None})
         if unsure:
             q.append(tag + T("：{k} 是真实素材还是生成的，待确认", ": {k}: real material or generated, to confirm", k=join(unsure)))
-    if (b.get("audio") or {}).get("has_audio") and not vlm.get("whole_ok"):
+    if (b.get("audio") or {}).get("has_audio") and not (vlm.get("whole_ok") and vlm.get("whole_media", "clip") == "clip"):
         # an image review covers the picture; the soundtrack is only heard by a model that takes video
-        q.append(T("声音没有模型听过{r}：旁白是 TTS 还是真人、音效清单只来自信号检测，人声和音乐下面的轻音效可能漏检。请听 stems/ 里的干声和配乐核对，或配置能读视频的 VLM 后加 --vlm 重跑",
-                   "No model listened to the soundtrack{r}: TTS versus human narration and the sound-effect list come from signal detection alone, and quiet effects under voice and music may be missed. Listen to the stems/ files to check, or configure a VLM that reads video and rerun with --vlm",
-                   r=T("（看图复核只看画面）", " (the image review covers the picture only)") if reviewed else ""))
+        # (a whole-video pass over frame sheets succeeds without hearing anything)
+        fx = bool((b.get("stems") or {}).get("effects"))
+        q.append(T("声音没有 AI 听过{r}：人声是真人还是 TTS 是按波形推断的；音效{f}。可以在「声音」里试听分轨和每处音效核对",
+                   "No AI listened to the soundtrack{r}: real voice versus TTS is inferred from the waveform; the effects {f}. "
+                   "Play the stems and each effect under “Sound” to check",
+                   r=T("（复核只看了画面）", " (the review covered the picture only)") if reviewed else "",
+                   f=T("是从单独分离出的音效轨里找的，类型是按声音特征估的", "were found on the separated effects track and their types are estimated from the sound")
+                   if fx else T("是从混音里按突然变响的点找的，人声的爆破音、配乐的鼓点也可能被算进去", "were picked off the mix where the sound jumps, so plosives and drum hits can be counted too")))
+    from .sound_source import MUSIC_ZH, VOICE_ZH
+
     src = b.get("sound_sources") or {}
-    for k, name in (("music", T("背景音乐", "music")), ("voice", T("人声", "voice"))):
+    for k, name, names in (("music", T("背景音乐", "music"), MUSIC_ZH), ("voice", T("人声", "voice"), VOICE_ZH)):
         v = src.get(k) or {}
-        top = max((v.get("probs") or {"x": 1.0}).values())
+        probs = v.get("probs") or {}
+        top = max(probs.values()) if probs else 1.0
         if v and (v.get("source") == "unknown" or top < 0.6):
-            q.append(T("{n}来源待确认：倾向{s}（{p:.0%}）", "{n} source to confirm: leaning {s} ({p:.0%})", n=name, s=v.get("source_zh", ""), p=top)
-                     + (T("。{h}", ". {h}", h=v["how_to_confirm"][0]) if v.get("how_to_confirm") else ""))
+            lean = v.get("leaning") or (max(probs, key=probs.get) if probs else "")
+            q.append(T("{n}来源待确认：更像{s}（{p:.0%}），确认方法见「声音」", "{n} source to confirm: most likely {s} ({p:.0%}); how to check is under “Sound”",
+                       n=name, s=names.get(lean, v.get("source_zh", "")), p=top))
     pack = b.get("packaging") or {}
     low = [st for st in pack.get("stickers", []) if not st.get("in_picture") and st.get("confidence") in ("low", "vlm")]
     if low:

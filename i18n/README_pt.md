@@ -9,11 +9,16 @@ Engenharia reversa de qualquer vídeo.
 
 Plano a plano: descobre se foi filmado, gerado por IA ou feito em código, e como refazer.
 
-[Site](https://www.reavideo.ai) | [中文](README_zh.md) | [English](../README.md) | [Русский](README_ru.md) | [日本語](README_ja.md) | [한국어](README_ko.md) | [Español](README_es.md) | Português | [Français](README_fr.md) | [Deutsch](README_de.md)
+Toda análise é escrita em **[VIDEO.md](https://videomd.github.io/videomd/)**, um formato aberto que agentes leem em níveis.
+
+[Site](https://www.reavideo.ai) | [中文](README_zh.md) | [English](../README.md) | [Русский](README_ru.md) | [日本語](README_ja.md) | [한국어](README_ko.md) | [Español](README_es.md) | Português | [Français](README_fr.md) | [Deutsch](README_de.md) | [Tiếng Việt](README_vi.md) | [বাংলা](README_bn.md) | [Türkçe](README_tr.md)
+
+**⚠️ Notice: rea-video is an open-source project. I have not launched and will not launch any cryptocurrency token. Any token using this project’s name is not affiliated with me, and I do not endorse it or accept fees from it. Please be cautious of scams.**
 
 [![Stars](https://img.shields.io/github/stars/JuneYaooo/rea-video?style=flat)](https://github.com/JuneYaooo/rea-video/stargazers)
 ![Python](https://img.shields.io/badge/python-%E2%89%A53.10-blue)
 ![Agent](https://img.shields.io/badge/runs%20in-Claude%20Code%20%7C%20Codex-8A2BE2)
+[![Output: VIDEO.md](https://img.shields.io/badge/output-VIDEO.md-3d4fd6)](https://videomd.github.io/videomd/)
 
 <a href="https://trendshift.io/repositories/334878" target="_blank"><img src="https://trendshift.io/api/badge/trendshift/repositories/334878/daily" alt="JuneYaooo/rea-video | Trendshift" width="250" height="55"></a>
 
@@ -37,22 +42,10 @@ Instala o https://github.com/JuneYaooo/rea-video e depois analisa este vídeo: /
 
 O agente instala a CLI, aprende o fluxo e roda tudo. Você só precisa ter ffmpeg e Python 3.10+.
 
-<details><summary>Instalação manual</summary>
+As análises foram totalmente renovadas. Cada uma gera dois resultados:
 
-```bash
-brew install ffmpeg            # sudo apt install ffmpeg
-git clone https://github.com/JuneYaooo/rea-video && cd rea-video
-bash scripts/install_skill.sh  # instala a CLI (pip, ou pipx / .venv local) e liga o skill → ~/.claude, ~/.codex, ~/.agents
-rea-video --help
-```
-
-</details>
-
-O que você recebe:
-
-- um resumo em uma linha, tipo "41% vídeo de IA + 59% interface em código, 8 s de gravação de tela real, música de biblioteca a 122 BPM"
-- um plano de remake, separando o que filmar, o que gerar e o que programar
-- um `report.html` completo, com quadros de cada plano, evidências, prompts, anotações de câmera e iluminação e a análise do áudio
+- **Relatório** (`report.html` / PDF), para você: mais fácil de ler, com uma estrutura mais clara, para aprender e entender como o vídeo foi feito e como refazê-lo.
+- **[VIDEO.md](https://videomd.github.io/videomd/)**, para a sua IA: organizado em níveis, então a IA lê só o que a pergunta precisa e gasta menos tokens.
 
 Dá para adicionar um modelo que entenda vídeo — Gemini ou Doubao servem: é só passar o endpoint e a chave para o agente. Com ele, a separação entre real, IA e 3D fica mais precisa, e cada plano ganha um prompt reconstruído. Sem ele, tudo continua funcionando; se o seu agente enxerga imagens, ele mesmo revisa os planos em que ficou na dúvida.
 
@@ -118,12 +111,6 @@ Acerta que a música foi gerada por IA (foi feita no Suno). O modelo de visão c
 Tudo filmado: celular num suporte apontado de cima, um tapete, uma posição de câmera, sem narração, som ambiente e trilha de biblioteca. Como a plataforma recomprimiu o vídeo, a ferramenta offline marcou 35% como IA; depois da revisão do agente, ficou em 97% filmagem real.<br>
 <a href="../docs/cases/videos/unboxing.mp4">Vídeo</a> · <a href="../docs/cases/unboxing/report_en.md">Relatório</a>
 </td>
-<td width="50%" valign="top">
-<a href="../docs/cases.md#7-ai-与真人混合用自己的出镜视频生成带货片"><img src="../docs/cases/ai_daihuo/thumb.jpg"></a><br>
-<b>Híbrido de IA + pessoa real</b> · 58 s · 21 planos<br>
-75% real (apresentadora falando para a câmera + tela de celular filmada) e 25% IA: a criadora mandou para o Jimeng um clipe dela mesma falando para a câmera e duas fotos do produto, e gerou um trecho de venda com "pessoa real". A parte de IA foi pega pela marca d'água do Jimeng e pelo texto embaralhado na caixa de presente.<br>
-<a href="../docs/cases/videos/ai_daihuo.mp4">Vídeo</a> · <a href="../docs/cases/ai_daihuo/report_en.md">Relatório</a>
-</td>
 </tr>
 </table>
 
@@ -157,6 +144,23 @@ Mesma troca: um produto novo, original; adesivo em inglês → legenda em chinê
 
 Os vídeos comparativos em HD usam o áudio original. Os originais e as versões da OiiOii foram tirados dos artigos e estão aqui só para comparação.
 
+Você também pode fazer o remake no [ChatCut](https://chatcut.io/r/github-e4rd), um editor de vídeo com IA hospedado: não precisa configurar nenhum modelo, e as tomadas geradas já caem numa linha do tempo que você pode continuar editando. <sub>Patrocinador</sub>
+
+## Patrocinadores
+
+O rea-video é gratuito e open source. Os patrocinadores ajudam a mantê-lo.
+
+<table><tr>
+<td align="center" width="200"><a href="https://chatcut.io/r/github-e4rd"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../docs/brand/chatcut-logo-light.svg">
+  <img src="../docs/brand/chatcut-logo-dark.svg" height="32" alt="ChatCut">
+</picture></a></td>
+<td><b><a href="https://chatcut.io/r/github-e4rd">ChatCut</a></b> é um editor de vídeo com IA para Claude Code e Codex que gera as tomadas, monta tudo numa linha do tempo e exporta o vídeo final.<br>
+<a href="https://chatcut.io/r/github-e4rd">Experimente o ChatCut de graça</a></td>
+</tr></table>
+
+<sub>Patrocinado · <a href="https://reavideo.ai/en/contact/">Seja um patrocinador</a></sub>
+
 ## Precisão
 
 Precisão ao identificar como cada plano foi feito, ponderada pela duração de cada plano:
@@ -175,7 +179,7 @@ A detecção de material real fica entre 97% e 99%; em nove clipes anotados à m
 
 ## Como funciona
 
-![Pipeline do rea-video](../docs/rea-flow_pt.svg)
+![Pipeline do rea-video](../docs/flow/rea-flow_pt.svg)
 
 1. Dividir: corta o vídeo em planos e separa o áudio em voz, música e efeitos.
 2. Juntar evidências: mede os quadros (cadência de quadros, ruído do sensor, se a imagem inteira se desloca como um único plano, tags de AIGC nos metadados); olha as imagens (mãos, texto, física); ouve o áudio (BPM, tom, se é canto ou fala).
@@ -210,6 +214,22 @@ Não. O modo só com ferramentas roda offline, é de graça e já é preciso em 
 <summary>Ele refaz o vídeo inteiro sozinho?</summary>
 
 Em parte. Com o [capsule-cinema](https://github.com/JuneYaooo/capsule-cinema) instalado, os planos de IA são gerados e encaixados de volta na linha do tempo original automaticamente. Os planos reais você mesmo filma, seguindo o plano de filmagem; os planos em código o agente escreve como um projeto Remotion. Veja [docs/replicate.md](../docs/replicate.md).
+
+</details>
+
+<details>
+<summary>Ele analisa um microdrama com vários episódios?</summary>
+
+O rea-video trabalha com um único vídeo de cada vez. Para microdramas com uma história que continua por vários episódios, veja o [rea-toon](https://github.com/JuneYaooo/rea-toon).
+
+</details>
+
+<details>
+<summary>O que é o VIDEO.md e por que o rea-video gera um?</summary>
+
+Cada skill tem seu `SKILL.md`; cada vídeo, seu `VIDEO.md`. É um formato aberto para análises de vídeo, feito para o modelo ler só o que a pergunta precisa. Uma análise completa chega a centenas de milhares de tokens; o VIDEO.md organiza isso em níveis: uma ficha de algumas centenas de tokens, um resumo com mapa, uma linha do tempo com uma linha por plano e um arquivo por plano. Cada arquivo informa o próprio tamanho, e o que aparece na tela fica separado do que as ferramentas inferem.
+
+O rea-video escreve um em cada pasta de saída (`out/ref/VIDEO.md`), e a skill do agente lê esse arquivo em vez dos dados brutos. Outros agentes e ferramentas podem lê-lo sem conhecer o rea-video: `pip install videomd` e depois `videomd check out/ref`. A especificação e os guias estão em [videomd.github.io/videomd](https://videomd.github.io/videomd/).
 
 </details>
 
