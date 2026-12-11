@@ -42,6 +42,57 @@ def _resolve_engine_name(raw_engine: str, vgt) -> str:
     return norm
 
 
+def _validate_job_id(job_id: str) -> str:
+    if (
+        not isinstance(job_id, str)
+        or not job_id
+        or job_id in (".", "..")
+        or "/" in job_id
+        or "\\" in job_id
+        or ":" in job_id
+        or Path(job_id).name != job_id
+    ):
+        raise ValueError(f"unsafe job_id {job_id!r}")
+    return job_id
+
+
+_OUTPUT_PATH_KEYS = ("output_dir", "output_path")
+
+
+def _validate_output_path(output_path: str | Path, base_dir: Path, label: str = "output_path") -> Path:
+    resolved = Path(output_path).expanduser().resolve()
+    base = base_dir.expanduser().resolve()
+    if not resolved.is_relative_to(base):
+        raise ValueError(f"{label} ({resolved}) 不在 {base} 下，拒绝执行")
+    return resolved
+
+
+def _validate_model_options(model_options, base_dir: Path | None, out_root: Path | None = None) -> None:
+    """Validate any output path overrides inside model_options before merging them into tool params."""
+    if model_options is None:
+        return
+    if not isinstance(model_options, dict):
+        raise ValueError("model_options 必须是对象，拒绝执行")
+    scopes: list[tuple[str, dict]] = [("model_options", model_options)]
+    for sub_key in ("options", "extra"):
+        sub = model_options.get(sub_key)
+        if isinstance(sub, dict):
+            scopes.append((f"model_options.{sub_key}", sub))
+    for prefix, mapping in scopes:
+        for key in _OUTPUT_PATH_KEYS:
+            if key not in mapping or mapping[key] is None:
+                continue
+            val = mapping[key]
+            if not isinstance(val, (str, Path)):
+                raise ValueError(f"{prefix}.{key} 必须是路径字符串，拒绝执行")
+            if not str(val).strip():
+                raise ValueError(f"{prefix}.{key} 不能为空，拒绝执行")
+            if out_root is not None:
+                _validate_output_path(val, out_root, f"{prefix}.{key}")
+            if base_dir is not None:
+                _validate_output_path(val, base_dir, f"{prefix}.{key}")
+
+
 def _adapt_unit_params(eng_tool, raw_params: dict, model_options: dict | None, job_id: str) -> dict:
     """Adapt UniversalVideoGenerationSchema-shaped params to a specific engine tool's signature & schema."""
     import inspect
@@ -53,8 +104,14 @@ def _adapt_unit_params(eng_tool, raw_params: dict, model_options: dict | None, j
     has_strict_schema = bool(schema_fields)
 
     p = {k: v for k, v in raw_params.items() if k != "engine"}
-    if "output_path" in (schema_fields | set(sig.parameters)) and "output_path" not in p and p.get("output_dir"):
-        p["output_path"] = str(Path(p["output_dir"]) / f"{job_id}.mp4")
+    output_dir = Path(p["output_dir"]).expanduser().resolve() if p.get("output_dir") else None
+    if "output_path" in (schema_fields | set(sig.parameters)) and "output_path" not in p and output_dir is not None:
+        safe_id = _validate_job_id(job_id)
+        p["output_path"] = str(_validate_output_path(output_dir / f"{safe_id}.mp4", output_dir))
+    elif p.get("output_path") and output_dir is not None:
+        _validate_output_path(p["output_path"], output_dir)
+    sandbox_base = output_dir or (Path(p["output_path"]).expanduser().resolve().parent if p.get("output_path") else None)
+    _validate_model_options(model_options, sandbox_base)
     if "task_id" in allowed and "task_id" not in p and p.get("output_path"):
         op = Path(p["output_path"])
         tf = op.with_suffix(".task.json")
@@ -90,6 +147,11 @@ def _adapt_unit_params(eng_tool, raw_params: dict, model_options: dict | None, j
                 p["extra"] = {**(p.get("extra") or {}), **rest}
     else:
         p.update(m_opts)
+    if sandbox_base is not None:
+        if p.get("output_dir"):
+            _validate_output_path(p["output_dir"], sandbox_base, "output_dir")
+        if p.get("output_path"):
+            _validate_output_path(p["output_path"], sandbox_base, "output_path")
     return p
 
 
@@ -142,9 +204,27 @@ def main() -> None:
         sys.exit(f"jobs.json 的 capsule_root（{planned}）与 --capsule-root（{root}）不一致；确认来源可信后用 --capsule-root 指定")
     out_root = (root / "output").resolve()
     for j in spec["jobs"]:
-        od = Path(j.get("params", {}).get("output_dir", "")).expanduser().resolve()
-        if j.get("executor") == "capsule_cinema" and not od.is_relative_to(out_root):
+        if j.get("executor") != "capsule_cinema":
+            continue
+        params = j.get("params") or {}
+        raw_od = params.get("output_dir")
+        od = Path(raw_od).expanduser().resolve() if raw_od else None
+        if od is None or not od.is_relative_to(out_root):
             sys.exit(f"shot {j.get('shot')}: output_dir 不在 {out_root} 下，拒绝执行")
+        if params.get("output_path"):
+            op = Path(params["output_path"]).expanduser().resolve()
+            if not op.is_relative_to(out_root) or not op.is_relative_to(od):
+                sys.exit(f"shot {j.get('shot')}: output_path 不在 {od} 下，拒绝执行")
+        if j.get("id") is not None:
+            try:
+                safe_id = _validate_job_id(j["id"])
+                _validate_output_path(od / f"{safe_id}.mp4", od)
+            except ValueError as exc:
+                sys.exit(f"shot {j.get('shot')}: {exc}")
+        try:
+            _validate_model_options(j.get("model_options"), od, out_root)
+        except ValueError as exc:
+            sys.exit(f"shot {j.get('shot')}: {exc}")
 
     def picked(j: dict) -> bool:
         if not (only or only_units):
