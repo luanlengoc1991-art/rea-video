@@ -142,6 +142,25 @@ def cmd_survey(args) -> int:
     return 0
 
 
+def _moments_vocals(b: dict, out: Path) -> Path | None:
+    from .util import sha256_file
+
+    voc = out / "stems" / "vocals.wav"
+    if not voc.is_file():
+        return None
+    # The standalone stems command can replace this WAV without changing the
+    # breakdown. Match its source only while the sidecar describes this WAV.
+    try:
+        stamp = read_json(voc.with_suffix(".source.json"))
+        if isinstance(stamp, dict) and stamp.get("vocals_sha256") == sha256_file(voc):
+            video = Path(b["source"]["path"])
+            return voc if stamp.get("video_sha256") == sha256_file(video) else None
+    except (OSError, ValueError):
+        pass
+    stems = b.get("stems") or {}
+    return voc if stems.get("ok") and stems.get("vocals") == voc.name else None
+
+
 def cmd_moments(args) -> int:
     """Special moments, coarse to fine: the stretches from the words and an overview, then the key frames of each."""
     import shutil
@@ -166,9 +185,9 @@ def cmd_moments(args) -> int:
 
         track = build_track(b["source"]["path"], video_info(b["source"]["path"]))
     if "hints" not in m:
-        voc = out / "stems" / "vocals.wav"
+        voc = _moments_vocals(b, out)
         m.update(genre=mo.genre(b), status="pending",
-                 hints=mo.hints((b.get("speech") or {}).get("lines") or [], voc if voc.is_file() else None, track, b["source"]["duration"]))
+                 hints=mo.hints((b.get("speech") or {}).get("lines") or [], voc, track, b["source"]["duration"]))
     if "measured" not in m and track is not None:  # a breakdown from before the frame measurements
         fps = float(b["source"].get("fps") or track.fps or 30.0)
         skips = [(int(round(s["transition"]["start"] * fps)), int(round(s["transition"]["end"] * fps)))
@@ -246,17 +265,40 @@ def cmd_apply_review(args) -> int:
     print(f"VLM: {b['summary']['vlm']}")
     if log.get("packaging"):
         print(U("已并入包装复核：", "Merged packaging review: ") + ", ".join(f"{k} {n}" for k, n in log["packaging"].items()))
-    if not log["applied"] and not log.get("packaging") and not log["problems"]:
+    if log["video"]:
+        print(U("已并入全片复核：", "Merged whole-video review: ") + ", ".join(log["video"]))
+    merged = bool(log["applied"] or log.get("packaging") or log["video"])
+    if not merged and not log["problems"]:
         print(U("答案文件里没有可并入的镜头（先按 review_tasks.json 填 review_answers.json）", "no shots to merge in the answers file (fill review_answers.json following review_tasks.json first)"))
-    return 0 if log["applied"] or log.get("packaging") else 1
+    return 0 if merged else 1
 
 
 def cmd_stems(args) -> int:
     from .stems import extract_stems
 
     out = Path(args.out) if args.out else Path("out") / Path(args.video).stem
-    print(json.dumps(extract_stems(args.video, out), ensure_ascii=False, indent=2))
+    from .util import sha256_file
+
+    got = extract_stems(args.video, out)
+    if got.get("ok") and got.get("vocals") and Path(args.video).is_file():
+        voc = Path(got["vocals"])
+        try:
+            write_json(voc.with_suffix(".source.json"), {
+                "video_sha256": sha256_file(Path(args.video)),
+                "vocals_sha256": sha256_file(voc),
+            })
+        except OSError as exc:
+            LOG.warning("Could not record the vocal stem source: %s", exc)
+    print(json.dumps(got, ensure_ascii=False, indent=2))
     return 0
+
+
+def cmd_asr(args) -> int:
+    from .speech import transcribe
+
+    got = transcribe(args.audio, language=args.asr_language)
+    print(json.dumps(got, ensure_ascii=False))
+    return 0 if got.get("ok") else 2
 
 
 def cmd_probe(args) -> int:
@@ -949,6 +991,19 @@ def _cli_lang(argv: list[str] | None) -> str | None:
     from .memory import pref
 
     argv = sys.argv[1:] if argv is None else argv
+    # For the asr subcommand, --lang after its name is a recognizer hint.
+    # Skip values of root options before identifying the subcommand.
+    i = 0
+    while i < len(argv):
+        token = argv[i]
+        if token in ("--env-file", "--lang"):
+            i += 2
+        elif token.startswith("-"):
+            i += 1
+        else:
+            if token == "asr":
+                argv = argv[:i]
+            break
     for i, a in enumerate(argv):
         if a == "--lang" and i + 1 < len(argv):
             return argv[i + 1]
@@ -996,6 +1051,11 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("video")
     st.add_argument("-o", "--out")
     st.set_defaults(func=cmd_stems)
+
+    asr = sub.add_parser("asr", help="只做语音识别：逐句开始、结束、文字和听到的情绪（JSON）")
+    asr.add_argument("audio", help="音频或视频文件")
+    asr.add_argument("--lang", dest="asr_language", choices=ASR_LANGS + ("zh", "en", "ja", "ko", "yue"), help="语言提示（zh、en、ja…；默认自动）")
+    asr.set_defaults(func=cmd_asr)
 
     p = sub.add_parser("probe", help="只看容器元数据/来源线索")
     p.add_argument("video")

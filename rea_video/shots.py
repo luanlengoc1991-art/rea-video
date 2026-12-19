@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .media import VideoInfo, frame_times, iter_frames
+from .media import VideoInfo, frame_timing, iter_frames
 from .transitions import block_diff as _block_diff, crop_box, find_gradual, motion_explains as _motion_explains, resolve, same_structure
 
 THUMB_W = 96
@@ -26,6 +26,11 @@ SHORT_SHOT_S = 0.12  # shortest shot kept between two clean hard cuts (4 frames 
 LOCKED_MAX_FPS, LOCKED_GRID = 18.0, (10, 14)
 LOCKED_REST, LOCKED_JUMP = 3.0, 10.0  # grey levels: a block "at rest" around the frame, a block that jumps in it
 LOCKED_MIN_REST, LOCKED_BREAK, LOCKED_ROWS, LOCKED_COLS = 0.4, 0.2, 0.45, 0.4
+# punch zooms (LNL Frames Studio): the editor snaps the same take closer or wider in a few frames, on the beat. No
+# pixel-difference test sees it as a cut (every frame of the ramp changes a little, the colours stay), yet it is an
+# edit point of the rhythm. Half-width of the ramp (s), smallest scale change (log), how much of the motion a pure
+# zoom must explain, and how little zoom there may be just before and after (a steady push-in is camera, not an edit).
+PUNCH_WINDOW_S, PUNCH_MIN_SCALE, PUNCH_MIN_FIT, PUNCH_SIDE = 0.2, 0.25, 0.7, 0.35
 
 
 @dataclass
@@ -38,7 +43,8 @@ class FrameTrack:
     thumbs: list[np.ndarray] = field(repr=False, default_factory=list)  # small gray thumbs, uint8 (for dissolve check)
     hists: list[np.ndarray] = field(repr=False, default_factory=list)
     times: np.ndarray | None = field(repr=False, default=None)  # per-frame pts (s) for variable frame rate; None = i / fps
-    duration: float = 0.0      # container length (s); 0 = unknown
+    duration: float = 0.0      # video length (s); 0 = unknown
+    last_frame_end: float | None = None  # measured packet end, not cadence extrapolation
 
     @property
     def n(self) -> int:
@@ -60,6 +66,8 @@ class Shot:
     # how this shot is entered: {"type", "start_frame", "end_frame", "direction"?, "via"?, "mode"?} (transitions.py)
     transition: dict = field(default_factory=dict)
 
+    last_frame_end: float | None = None
+
     def t(self, frame: int) -> float:
         """Time of a frame index. Variable-frame-rate video uses the real pts; past the last frame,
         one median frame interval after it."""
@@ -76,7 +84,7 @@ class Shot:
 
     @property
     def end(self) -> float:
-        t = self.t(self.end_frame)
+        t = self.last_frame_end if self.last_frame_end is not None else self.t(self.end_frame)
         return min(t, self.media_end) if self.media_end else t
 
     @property
@@ -139,9 +147,14 @@ def build_track(path: str, info: VideoInfo) -> FrameTrack:
         hists.append(h)
         prev_h, prev_g, prev_c = h, g, bgr.astype(np.float32)
     fps = info.fps if info.fps > 0 else 30.0
+    times, last_frame_end = frame_timing(path, len(luma), fps)
+    # ffmpeg auto-selects the decoder stream; v:0 timing is unambiguous only
+    # with one video stream (including any attached pictures).
+    if sum(stream.get("codec_type") == "video" for stream in info.raw.get("streams", [])) != 1:
+        last_frame_end = None
     return FrameTrack(fps=fps, hist_dist=np.array(hist_d), pix_diff=np.array(pix_d), changed=np.array(chg), luma=np.array(luma),
-                      thumbs=thumbs, hists=hists, times=frame_times(path, len(luma), fps),
-                      duration=float(info.duration or 0.0))
+                      thumbs=thumbs, hists=hists, times=times,
+                      duration=float(info.duration or 0.0), last_frame_end=last_frame_end)
 
 
 def _local_median(x: np.ndarray, radius: int) -> np.ndarray:
@@ -155,11 +168,14 @@ def _local_median(x: np.ndarray, radius: int) -> np.ndarray:
 
 
 def _tail_inside(shots: list[Shot], track: FrameTrack) -> list[Shot]:
-    """The last shot never ends past the file. Its end is extrapolated one median frame interval past the last
-    frame's pts, so footage whose tail timestamps carry a gap lands beyond the container length: 902 frames at
-    30 fps in a 30.067 s file, last pts 30.133, last shot end 30.167 — the report then reads 27.4-30.2 s."""
-    if shots and track.duration > 0.0 and shots[-1].end > track.duration:
-        shots[-1].media_end = track.duration
+    """The last shot covers a final frame held longer than the rest, but never ends past the file.
+    Some files carry packet durations far shorter than the frame spacing, so a measured end only extends the shot."""
+    if shots:
+        last = shots[-1]
+        if track.last_frame_end is not None and track.last_frame_end > last.end:
+            last.last_frame_end = track.last_frame_end
+        if track.duration > 0.0 and last.end > track.duration:
+            last.media_end = track.duration
     return shots
 
 
@@ -270,6 +286,11 @@ def detect_shots(track: FrameTrack, min_shot_s: float = 0.35, cut_threshold: flo
                                                                       for b, (k, v) in boundaries.items()}
     boundaries = {b: (d["type"], strength) for b, (d, strength) in described.items()}
 
+    # 6) punch zooms: a fast scale ramp inside one take, away from every boundary found above
+    for i, strength, span in _punch_zooms(track, sorted(boundaries), max(1, int(round(min_shot_s * fps)))):
+        boundaries[i] = ("zoom", strength)
+        described[i] = (span, strength)
+
     beat_marks = [b for b, _ in _mg_beats(track, boundaries, fps)]
 
     # assemble shots, enforce minimum length. Boundaries closer than that are one transition (a flash, a
@@ -310,6 +331,53 @@ def detect_shots(track: FrameTrack, min_shot_s: float = 0.35, cut_threshold: flo
             if shot.flash_s:
                 shot.transition_in = "flash"
     return _tail_inside(shots, track)
+
+
+def _zoom_step(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
+    """Frame a to frame b as a zoom about the centre plus a shift: log of the scale (> 0: b is closer) and the share
+    of the measured motion that this explains (1 = a pure zoom, 0 = people and objects moving on their own)."""
+    flow = cv2.calcOpticalFlowFarneback(a, b, None, 0.5, 4, 15, 3, 5, 1.1, 0)
+    h, w = a.shape[:2]
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    x, y = xs - (w - 1) / 2, ys - (h - 1) / 2
+    u, v = flow[..., 0] - flow[..., 0].mean(), flow[..., 1] - flow[..., 1].mean()
+    k = float((u * x + v * y).sum() / ((x * x + y * y).sum() + 1e-6))
+    left = float(((u - k * x) ** 2 + (v - k * y) ** 2).sum())
+    total = float((u * u + v * v).sum()) + 1e-6
+    return float(np.log(max(0.05, 1.0 + k))), 1.0 - left / total
+
+
+def _punch_zooms(track: FrameTrack, taken: list[int], min_len: int) -> list[tuple[int, float, dict]]:
+    """Fast zoom ramps inside a take: (frame, strength, transition). `taken` are the boundaries already found; a ramp
+    closer than a shortest shot to one of them belongs to that transition."""
+    n, fps = track.n, track.fps
+    w = max(3, int(round(PUNCH_WINDOW_S * fps)))
+    if n < 8 * w or len(track.thumbs) < n:
+        return []
+    thumbs = [t if t.dtype == np.uint8 else np.clip(t, 0, 255).astype(np.uint8) for t in track.thumbs]
+    step, fit = np.zeros(n), np.zeros(n)
+    for i in range(1, n):
+        step[i], fit[i] = _zoom_step(thumbs[i - 1], thumbs[i])
+    total = np.concatenate([[0.0], np.cumsum(step)])
+    acc = np.array([total[min(n, i + w + 1)] - total[max(1, i - w)] for i in range(n)])
+    found: list[tuple[int, float, dict]] = []
+    for i in range(3 * w + 1, n - 3 * w - 1):
+        size = abs(float(acc[i]))
+        if size < PUNCH_MIN_SCALE or size < float(np.abs(acc[i - w:i + w + 1]).max()):
+            continue
+        # judged on the frames that carry the ramp: a short ramp sits among still frames, whose own fit says nothing
+        part = np.abs(step[i - w:i + w + 1])
+        if float(np.median(fit[i - w:i + w + 1][part >= 0.25 * float(part.max())])) < PUNCH_MIN_FIT:
+            continue
+        before, after = abs(float(step[i - 3 * w:i - w].sum())), abs(float(step[i + w + 1:i + 3 * w + 1].sum()))
+        if max(before, after) > PUNCH_SIDE * size:
+            continue
+        if any(abs(i - b) < min_len for b in taken) or (found and i - found[-1][0] < min_len):
+            continue
+        found.append((i, round(min(1.0, size), 3), {"type": "zoom", "start_frame": i - w, "end_frame": i + w, "via": "punch",
+                                                     "direction": "in" if acc[i] > 0 else "out",
+                                                     "scale": round(float(np.exp(acc[i])), 3)}))
+    return found
 
 
 def _clean_cut(boundaries: dict[int, tuple[str, float]], b: int) -> bool:
